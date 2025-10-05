@@ -16,7 +16,7 @@ const db = new Database();
 // Initialize Twilio client
 const twilioClient = twilio(
   process.env.TWILIO_ACCOUNT_SID || '',
-  process.env.TWILIO_AUTH_TOKEN || '56e9a233bda52b393a3c970d5f5ab9d5'
+  process.env.TWILIO_AUTH_TOKEN || ''
 );
 
 const app = express();
