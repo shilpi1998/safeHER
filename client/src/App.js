@@ -25,6 +25,11 @@ function App() {
   const [safeRoute, setSafeRoute] = useState(null);
   const [mapImage, setMapImage] = useState(null);
   const [hereLoading, setHereLoading] = useState(false);
+  
+  // Live Location Sharing States
+  const [isLiveSharing, setIsLiveSharing] = useState(false);
+  const [liveSharingSession, setLiveSharingSession] = useState(null);
+  const [liveSharingDuration, setLiveSharingDuration] = useState(3600000); // 1 hour default
 
   useEffect(() => {
     // Initialize socket connection
@@ -54,6 +59,11 @@ function App() {
     };
     setUser(demoUser);
     setIsLoggedIn(true);
+    
+    // Check live sharing status after user is set
+    setTimeout(() => {
+      checkLiveSharingStatus();
+    }, 1000);
   }, []);
 
   const getCurrentLocation = () => {
@@ -366,6 +376,72 @@ function App() {
       setHereLoading(false);
     }
   };
+  
+  // Live Location Sharing Functions
+  const startLiveLocationSharing = async () => {
+    try {
+      console.log('📍 LIVE LOCATION: Starting live sharing for user', user.id);
+      
+      const response = await axios.post(`${API_BASE_URL}/live-location/start`, {
+        userId: user.id,
+        duration: liveSharingDuration
+      });
+      
+      if (response.data.success) {
+        setIsLiveSharing(true);
+        setLiveSharingSession(response.data.session);
+        
+        window.alert(
+          `Live Location Sharing Started!\n\nYour location is now being shared with ${response.data.emergencyContacts} emergency contacts.\n\nSession expires: ${new Date(response.data.session.endTime).toLocaleString()}`
+        );
+        
+        console.log('✅ LIVE LOCATION: Sharing started successfully');
+      }
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error starting live sharing:', error);
+      window.alert('Failed to start live location sharing');
+    }
+  };
+  
+  const stopLiveLocationSharing = async () => {
+    try {
+      console.log('📍 LIVE LOCATION: Stopping live sharing for user', user.id);
+      
+      const response = await axios.post(`${API_BASE_URL}/live-location/stop`, {
+        userId: user.id
+      });
+      
+      if (response.data.success) {
+        setIsLiveSharing(false);
+        setLiveSharingSession(null);
+        
+        window.alert('Live Location Sharing Stopped!\n\nYour location is no longer being shared with emergency contacts.');
+        
+        console.log('✅ LIVE LOCATION: Sharing stopped successfully');
+      }
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error stopping live sharing:', error);
+      window.alert('Failed to stop live location sharing');
+    }
+  };
+  
+  const checkLiveSharingStatus = async () => {
+    try {
+      const response = await axios.get(`${API_BASE_URL}/live-location/status/${user.id}`);
+      
+      if (response.data.success && response.data.isActive) {
+        setIsLiveSharing(true);
+        setLiveSharingSession(response.data.session);
+      } else {
+        setIsLiveSharing(false);
+        setLiveSharingSession(null);
+      }
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error checking status:', error);
+    }
+  };
+
+  console.log('✅ LIVE LOCATION: Sharing status checked successfully', liveSharingSession);
 
   const DashboardTab = () => (
     <div className="dashboard">
@@ -380,6 +456,14 @@ function App() {
           <h3>Safety Status</h3>
           <p>{nearbyDangerZones.length > 0 ? '⚠️ Danger Nearby' : '✅ Safe Area'}</p>
           <p>Emergency Contacts: 3</p>
+        </div>
+        
+        <div className="status-card">
+          <h3>Live Location Sharing</h3>
+          <p>{isLiveSharing ? '📍 Sharing Active' : '🔴 Sharing Off'}</p>
+          {isLiveSharing && liveSharingSession && (
+            <p>Expires: {new Date(liveSharingSession.endTime).toLocaleTimeString()}</p>
+          )}
         </div>
       </div>
 
@@ -402,6 +486,39 @@ function App() {
         <button className="btn btn-danger sos-btn" onClick={triggerSOS}>
           🆘 SOS ALERT
         </button>
+      </div>
+      
+      <div className="live-sharing-section">
+        <h3>📍 Live Location Sharing</h3>
+        <p>Share your real-time location with emergency contacts</p>
+        
+        <div className="live-sharing-controls">
+          {!isLiveSharing ? (
+            <button 
+              className="btn btn-primary live-sharing-btn" 
+              onClick={startLiveLocationSharing}
+            >
+              📍 Start Live Sharing
+            </button>
+          ) : (
+            <button 
+              className="btn btn-secondary live-sharing-btn" 
+              onClick={stopLiveLocationSharing}
+            >
+              🛑 Stop Live Sharing
+            </button>
+          )}
+        </div>
+        
+        {isLiveSharing && liveSharingSession && (
+          <div className="live-sharing-info">
+            <h4>Session Details:</h4>
+            <p><strong>Session ID:</strong> {liveSharingSession.id}</p>
+            <p><strong>Started:</strong> {new Date(liveSharingSession.startTime).toLocaleString()}</p>
+            <p><strong>Expires:</strong> {new Date(liveSharingSession.endTime).toLocaleString()}</p>
+            <p><strong>Share URL:</strong> <a href={liveSharingSession.shareUrl} target="_blank" rel="noopener noreferrer">{liveSharingSession.shareUrl}</a></p>
+          </div>
+        )}
       </div>
 
       {currentLocation && (

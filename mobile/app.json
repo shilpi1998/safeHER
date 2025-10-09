@@ -16,44 +16,26 @@
     ],
     "ios": {
       "supportsTablet": true,
+      "bundleIdentifier": "com.anonymous.safeherapp",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "SafeHER needs location access to provide safety features, geofencing alerts, and emergency assistance.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "SafeHER needs continuous location access to monitor your safety, send geofencing alerts, and provide emergency assistance even when the app is in the background.",
-        "NSLocationAlwaysUsageDescription": "SafeHER needs continuous location access to monitor your safety and send emergency alerts.",
-        "NSCameraUsageDescription": "SafeHER may need camera access for emergency photo documentation.",
-        "NSMicrophoneUsageDescription": "SafeHER may need microphone access for emergency voice recordings.",
-        "NSContactsUsageDescription": "SafeHER needs contacts access to manage your emergency contacts."
+        "NSLocationWhenInUseUsageDescription": "SafeHER needs your location to provide safety features, show nearby safe places, and enable emergency assistance.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "SafeHER needs continuous location access to monitor your safety and send geofencing alerts.",
+        "NSLocationAlwaysUsageDescription": "SafeHER needs continuous location access to monitor your safety and send emergency alerts."
       }
     },
     "android": {
+      "package": "com.anonymous.safeherapp",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#FFFFFF"
       },
       "permissions": [
         "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION",
-        "ACCESS_BACKGROUND_LOCATION",
-        "CAMERA",
-        "RECORD_AUDIO",
-        "READ_CONTACTS",
-        "WRITE_CONTACTS"
+        "ACCESS_COARSE_LOCATION"
       ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    },
-    "plugins": [
-      [
-        "expo-location",
-        {
-          "locationAlwaysAndWhenInUsePermission": "SafeHER needs continuous location access to monitor your safety and send emergency alerts.",
-          "locationAlwaysPermission": "SafeHER needs continuous location access to monitor your safety and send emergency alerts.",
-          "locationWhenInUsePermission": "SafeHER needs location access to provide safety features and emergency assistance.",
-          "isIosBackgroundLocationEnabled": true,
-          "isAndroidBackgroundLocationEnabled": true
-        }
-      ]
-    ]
+    }
   }
 }

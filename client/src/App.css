@@ -660,6 +660,70 @@ body {
   }
 }
 
+/* Live Location Sharing Styles */
+.live-sharing-section {
+  background: #fff;
+  border-radius: 10px;
+  padding: 1.5rem;
+  margin: 1rem 0;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+}
+
+.live-sharing-section h3 {
+  color: #2c3e50;
+  margin-bottom: 0.5rem;
+}
+
+.live-sharing-section p {
+  color: #7f8c8d;
+  margin-bottom: 1rem;
+}
+
+.live-sharing-controls {
+  text-align: center;
+  margin-bottom: 1rem;
+}
+
+.live-sharing-btn {
+  padding: 0.75rem 1.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+  border-radius: 8px;
+  transition: all 0.3s ease;
+}
+
+.live-sharing-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+}
+
+.live-sharing-info {
+  background: #f8f9fa;
+  border-radius: 8px;
+  padding: 1rem;
+  border-left: 4px solid #e74c3c;
+}
+
+.live-sharing-info h4 {
+  color: #2c3e50;
+  margin-bottom: 0.5rem;
+}
+
+.live-sharing-info p {
+  margin-bottom: 0.5rem;
+  font-size: 0.9rem;
+}
+
+.live-sharing-info a {
+  color: #3498db;
+  text-decoration: none;
+  word-break: break-all;
+}
+
+.live-sharing-info a:hover {
+  text-decoration: underline;
+}
+
 /* HERE API Styles */
 .here-api {
   padding: 1.5rem;

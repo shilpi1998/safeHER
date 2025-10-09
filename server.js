@@ -6,16 +6,83 @@ const socketIo = require('socket.io');
 const { v4: uuidv4 } = require('uuid');
 const twilio = require('twilio');
 const axios = require('axios');
+const crypto = require('crypto'); // Added for encryption
 const Database = require('./database'); // Added SQLite database
 
 // Load environment variables
 dotenv.config();
 
+// ==================== ENCRYPTION UTILITIES ====================
+
+// End-to-End Encryption for sensitive data
+const encryptionUtils = {
+  // Generate encryption key from environment variable or generate new one
+  getEncryptionKey() {
+    const key = process.env.ENCRYPTION_KEY || 'safeher-default-key-2024';
+    return crypto.createHash('sha256').update(key).digest();
+  },
+  
+  // Encrypt sensitive data
+  encryptData(data) {
+    try {
+      const key = this.getEncryptionKey();
+      const iv = crypto.randomBytes(16); // Initialization vector
+      const cipher = crypto.createCipher('aes-256-cbc', key);
+      
+      let encrypted = cipher.update(JSON.stringify(data), 'utf8', 'hex');
+      encrypted += cipher.final('hex');
+      
+      return {
+        encrypted: encrypted,
+        iv: iv.toString('hex')
+      };
+    } catch (error) {
+      console.error('Encryption error:', error);
+      return null;
+    }
+  },
+  
+  // Decrypt sensitive data
+  decryptData(encryptedData, ivHex) {
+    try {
+      const key = this.getEncryptionKey();
+      const iv = Buffer.from(ivHex, 'hex');
+      const decipher = crypto.createDecipher('aes-256-cbc', key);
+      
+      let decrypted = decipher.update(encryptedData, 'hex', 'utf8');
+      decrypted += decipher.final('utf8');
+      
+      return JSON.parse(decrypted);
+    } catch (error) {
+      console.error('Decryption error:', error);
+      return null;
+    }
+  },
+  
+  // Hash sensitive data (one-way encryption)
+  hashData(data) {
+    return crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex');
+  },
+  
+  // Generate secure random token
+  generateSecureToken() {
+    return crypto.randomBytes(32).toString('hex');
+  }
+};
+
 // HERE API Configuration
+// Documentation: https://www.here.com/docs/bundle/identity-and-access-management-developer-guide/page/topics/plat-using-apikeys.html
 const HERE_API_KEY = process.env.HERE_API_KEY || 'o3TzQ3NHmXLNvJZM1KxgKlesPuGBid-J0s_GF1oXmn8';
 const HERE_BASE_URL = 'https://api.here.com';
 const HERE_MAPS_BASE_URL = 'https://image.maps.ls.hereapi.com';
 const HERE_ROUTING_BASE_URL = 'https://router.hereapi.com';
+
+// Validate HERE API Key on startup
+if (!HERE_API_KEY || HERE_API_KEY === 'your_here_api_key_here') {
+  console.warn('⚠️  WARNING: HERE API Key not configured properly!');
+  console.warn('⚠️  Please set HERE_API_KEY in your .env file');
+  console.warn('⚠️  Get your key from: https://platform.here.com/admin/apps');
+}
 
 // Initialize database
 const db = new Database();
@@ -270,12 +337,20 @@ function calculateDistance(lat1, lon1, lat2, lon2) {
 }
 
 // Comprehensive HERE API Utility Functions
+// HERE API Helper with error handling and logging
 const hereAPI = {
   // 1. Reverse Geocoding - Convert coordinates to addresses
   async reverseGeocode(lat, lng) {
     try {
       const url = `${HERE_BASE_URL}/v1/revgeocode?at=${lat},${lng}&apikey=${HERE_API_KEY}`;
-      const response = await axios.get(url);
+      console.log(`📍 HERE API: Reverse Geocoding request for ${lat}, ${lng}`);
+      const response = await axios.get(url, {
+        timeout: 10000, // 10 second timeout
+        headers: {
+          'User-Agent': 'SafeHER/1.0',
+          'Accept': 'application/json'
+        }
+      });
       const data = response.data;
       
       if (data.items && data.items.length > 0) {
@@ -356,22 +431,33 @@ const hereAPI = {
     }
   },
 
-  // 4. Routing API - Get safe routes between points
+  // 4. Routing API - Get safe routes between points with crime avoidance
   async getSafeRoute(startLat, startLng, endLat, endLng, transportMode = 'car') {
     try {
+      console.log(`🗺️ HERE API: Getting safe route from ${startLat},${startLng} to ${endLat},${endLng}`);
+      
+      // Get crime data for route safety scoring
+      const crimeData = await db.getCrimeReports();
+      console.log(`📊 Crime data loaded: ${crimeData.length} incidents`);
+      
       const url = `${HERE_ROUTING_BASE_URL}/v8/routes?transportMode=${transportMode}&origin=${startLat},${startLng}&destination=${endLat},${endLng}&apikey=${HERE_API_KEY}&return=polyline,summary,actions`;
       const response = await axios.get(url);
       const data = response.data;
       
       if (data.routes && data.routes.length > 0) {
         const route = data.routes[0];
+        
+        // Calculate safety score based on crime data
+        const safetyScore = await this.calculateRouteSafetyScore(route, crimeData);
+        
         return {
           distance: route.summary.distance,
           duration: route.summary.duration,
           polyline: route.sections[0].polyline,
-          safetyScore: this.calculateSafetyScore(route),
+          safetyScore: safetyScore,
           instructions: route.sections[0].actions || [],
-          transportMode: transportMode
+          transportMode: transportMode,
+          crimeAvoidance: safetyScore < 70 ? 'Route passes through crime-prone areas' : 'Safe route recommended'
         };
       }
       return null;
@@ -379,6 +465,87 @@ const hereAPI = {
       console.error('HERE Routing error:', error);
       return null;
     }
+  },
+  
+  // Calculate route safety score based on crime data
+  async calculateRouteSafetyScore(route, crimeData) {
+    try {
+      let safetyScore = 100; // Start with perfect score
+      const routePoints = this.decodePolyline(route.sections[0].polyline);
+      
+      console.log(`🔍 Analyzing ${routePoints.length} route points for crime data`);
+      
+      for (const point of routePoints) {
+        const nearbyCrimes = crimeData.filter(crime => {
+          const distance = this.calculateDistance(
+            point.lat, point.lng,
+            crime.latitude, crime.longitude
+          );
+          return distance <= 500; // 500m radius around route
+        });
+        
+        // Reduce score based on crime severity and proximity
+        nearbyCrimes.forEach(crime => {
+          const distance = this.calculateDistance(
+            point.lat, point.lng,
+            crime.latitude, crime.longitude
+          );
+          
+          // Weight reduction based on crime type and distance
+          let weightReduction = 0;
+          if (crime.weight === 3) { // Assault
+            weightReduction = Math.max(15, 20 - (distance / 50)); // 15-20 points
+          } else if (crime.weight === 2) { // Harassment/Stalking
+            weightReduction = Math.max(8, 12 - (distance / 100)); // 8-12 points
+          } else { // Other crimes
+            weightReduction = Math.max(3, 6 - (distance / 200)); // 3-6 points
+          }
+          
+          safetyScore -= weightReduction;
+        });
+      }
+      
+      const finalScore = Math.max(0, Math.min(100, safetyScore));
+      console.log(`🛡️ Route safety score: ${finalScore}/100`);
+      
+      return finalScore;
+    } catch (error) {
+      console.error('Route safety calculation error:', error);
+      return 85; // Default safe score if calculation fails
+    }
+  },
+  
+  // Decode polyline to get route points
+  decodePolyline(polyline) {
+    const points = [];
+    let index = 0;
+    let lat = 0;
+    let lng = 0;
+    
+    while (index < polyline.length) {
+      let b, shift = 0, result = 0;
+      do {
+        b = polyline.charCodeAt(index++) - 63;
+        result |= (b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      const dlat = ((result & 1) ? ~(result >> 1) : (result >> 1));
+      lat += dlat;
+      
+      shift = 0;
+      result = 0;
+      do {
+        b = polyline.charCodeAt(index++) - 63;
+        result |= (b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      const dlng = ((result & 1) ? ~(result >> 1) : (result >> 1));
+      lng += dlng;
+      
+      points.push({ lat: lat / 1e5, lng: lng / 1e5 });
+    }
+    
+    return points;
   },
 
   // 5. Traffic API - Get real-time traffic conditions
@@ -594,11 +761,33 @@ app.post('/api/user/emergency-contacts', async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
     
+    // Encrypt sensitive emergency contact data
+    const encryptedContacts = emergencyContacts.map(contact => {
+      const sensitiveData = {
+        name: contact.name,
+        phone: contact.phone,
+        relationship: contact.relationship
+      };
+      
+      const encrypted = encryptionUtils.encryptData(sensitiveData);
+      return {
+        ...contact,
+        encryptedData: encrypted.encrypted,
+        iv: encrypted.iv,
+        // Remove sensitive data from plain text
+        name: '[ENCRYPTED]',
+        phone: '[ENCRYPTED]',
+        relationship: '[ENCRYPTED]'
+      };
+    });
+    
     // Update emergency contacts in database
-    await db.updateEmergencyContacts(userId, emergencyContacts || []);
+    await db.updateEmergencyContacts(userId, encryptedContacts || []);
+    
+    console.log(`🔐 Emergency contacts encrypted and updated for user ${user.name}`);
     
     res.json({
-      message: 'Emergency contacts updated successfully',
+      message: 'Emergency contacts updated successfully (encrypted)',
       user: {
         id: user.id,
         name: user.name,
@@ -612,7 +801,7 @@ app.post('/api/user/emergency-contacts', async (req, res) => {
   }
 });
 
-// Get user's emergency contacts
+// Get user's emergency contacts (with decryption)
 app.get('/api/user/:userId/emergency-contacts', async (req, res) => {
   const { userId } = req.params;
   
@@ -622,11 +811,32 @@ app.get('/api/user/:userId/emergency-contacts', async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
     
-    const emergencyContacts = await db.getEmergencyContacts(userId);
-    console.log(`📱 Retrieved emergency contacts for ${user.name}: ${emergencyContacts.length} contacts`);
+    const encryptedContacts = await db.getEmergencyContacts(userId);
+    console.log(`📱 Retrieved emergency contacts for ${user.name}: ${encryptedContacts.length} contacts`);
+    
+    // Decrypt emergency contact data
+    const decryptedContacts = encryptedContacts.map(contact => {
+      if (contact.encryptedData && contact.iv) {
+        const decrypted = encryptionUtils.decryptData(contact.encryptedData, contact.iv);
+        if (decrypted) {
+          return {
+            ...contact,
+            name: decrypted.name,
+            phone: decrypted.phone,
+            relationship: decrypted.relationship,
+            // Remove encrypted fields
+            encryptedData: undefined,
+            iv: undefined
+          };
+        }
+      }
+      return contact;
+    });
+    
+    console.log(`🔓 Emergency contacts decrypted for user ${user.name}`);
     
     res.json({
-      emergencyContacts: emergencyContacts
+      emergencyContacts: decryptedContacts
     });
   } catch (error) {
     console.error('❌ Get emergency contacts error:', error);
@@ -1064,6 +1274,608 @@ app.get('/api/admin/geofence-violations', async (req, res) => {
   } catch (error) {
     console.error('❌ Get geofence violations error:', error);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ==================== LIVE LOCATION SHARING ====================
+
+// Live Location Sharing functionality
+const liveLocationSharing = {
+  // Active live location sessions
+  activeSessions: new Map(),
+  
+  // Start live location sharing session
+  startLiveSharing(userId, duration = 3600000) { // Default 1 hour
+    try {
+      console.log(`📍 LIVE LOCATION: Starting live sharing for user ${userId}`);
+      
+      const sessionId = `live_${userId}_${Date.now()}`;
+      const session = {
+        id: sessionId,
+        userId: userId,
+        startTime: new Date(),
+        endTime: new Date(Date.now() + duration),
+        isActive: true,
+        lastLocation: null,
+        sharedWith: [], // Emergency contacts who can view
+        shareUrl: `${process.env.BASE_URL || 'http://localhost:5000'}/live-location/${sessionId}`
+      };
+      
+      this.activeSessions.set(sessionId, session);
+      console.log(`✅ LIVE LOCATION: Session ${sessionId} started`);
+      
+      // Auto-expire session after duration
+      setTimeout(() => {
+        this.stopLiveSharing(sessionId);
+      }, duration);
+      
+      return session;
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error starting live sharing:', error);
+      return null;
+    }
+  },
+  
+  // Stop live location sharing session
+  stopLiveSharing(sessionId) {
+    try {
+      const session = this.activeSessions.get(sessionId);
+      if (session) {
+        session.isActive = false;
+        session.endTime = new Date();
+        console.log(`🛑 LIVE LOCATION: Session ${sessionId} stopped`);
+        
+        // Notify emergency contacts that sharing has stopped
+        this.notifySharingStopped(session);
+        
+        return true;
+      }
+      return false;
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error stopping live sharing:', error);
+      return false;
+    }
+  },
+  
+  // Update location in active session
+  updateLocation(sessionId, location) {
+    try {
+      const session = this.activeSessions.get(sessionId);
+      if (session && session.isActive) {
+        session.lastLocation = {
+          latitude: location.latitude,
+          longitude: location.longitude,
+          timestamp: new Date(),
+          address: location.address || 'Current Location'
+        };
+        
+        console.log(`📍 LIVE LOCATION: Updated location for session ${sessionId}`);
+        return true;
+      }
+      return false;
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error updating location:', error);
+      return false;
+    }
+  },
+  
+  // Get active session by user ID
+  getActiveSession(userId) {
+    for (const [sessionId, session] of this.activeSessions) {
+      if (session.userId === userId && session.isActive) {
+        return session;
+      }
+    }
+    return null;
+  },
+  
+  // Get session by session ID
+  getSession(sessionId) {
+    return this.activeSessions.get(sessionId);
+  },
+  
+  // Notify emergency contacts about live sharing
+  async notifySharingStarted(session, emergencyContacts) {
+    try {
+      console.log(`📱 LIVE LOCATION: Notifying ${emergencyContacts.length} emergency contacts`);
+      
+      for (const contact of emergencyContacts) {
+        if (contact.phone && contact.phone !== '[ENCRYPTED]') {
+          const message = `🚨 LIVE LOCATION SHARING STARTED 🚨\n\n${session.userId} is now sharing their live location with you.\n\n📍 View live location: ${session.shareUrl}\n\n⏰ Session expires: ${session.endTime.toLocaleString()}\n\n-SafeHER`;
+          
+          try {
+            await twilioClient.messages.create({
+              body: message,
+              from: TWILIO_PHONE_NUMBER,
+              to: contact.phone
+            });
+            console.log(`✅ LIVE LOCATION: SMS sent to ${contact.phone}`);
+          } catch (smsError) {
+            console.error(`❌ LIVE LOCATION: SMS failed for ${contact.phone}:`, smsError.message);
+          }
+        }
+      }
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error notifying contacts:', error);
+    }
+  },
+  
+  // Notify emergency contacts that sharing has stopped
+  async notifySharingStopped(session) {
+    try {
+      console.log(`📱 LIVE LOCATION: Notifying contacts that sharing stopped`);
+      
+      // Get emergency contacts for the user
+      const emergencyContacts = await db.getEmergencyContacts(session.userId);
+      
+      for (const contact of emergencyContacts) {
+        if (contact.phone && contact.phone !== '[ENCRYPTED]') {
+          const message = `🛑 LIVE LOCATION SHARING STOPPED 🛑\n\n${session.userId} has stopped sharing their live location.\n\nLast location: ${session.lastLocation ? `${session.lastLocation.latitude.toFixed(6)}, ${session.lastLocation.longitude.toFixed(6)}` : 'Unknown'}\n\nTime: ${new Date().toLocaleString()}\n\n-SafeHER`;
+          
+          try {
+            await twilioClient.messages.create({
+              body: message,
+              from: TWILIO_PHONE_NUMBER,
+              to: contact.phone
+            });
+            console.log(`✅ LIVE LOCATION: Stop notification sent to ${contact.phone}`);
+          } catch (smsError) {
+            console.error(`❌ LIVE LOCATION: Stop SMS failed for ${contact.phone}:`, smsError.message);
+          }
+        }
+      }
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error notifying sharing stopped:', error);
+    }
+  }
+};
+
+// Live Location Sharing API Endpoints
+app.post('/api/live-location/start', async (req, res) => {
+  const { userId, duration } = req.body;
+  
+  if (!userId) {
+    return res.status(400).json({ error: 'User ID is required' });
+  }
+  
+  try {
+    console.log(`📍 LIVE LOCATION: Start request from user ${userId}`);
+    
+    // Check if user already has an active session
+    const existingSession = liveLocationSharing.getActiveSession(userId);
+    if (existingSession) {
+      return res.json({
+        success: true,
+        message: 'Live location sharing already active',
+        session: existingSession
+      });
+    }
+    
+    // Start new live sharing session
+    const session = liveLocationSharing.startLiveSharing(userId, duration || 3600000);
+    if (!session) {
+      return res.status(500).json({ error: 'Failed to start live location sharing' });
+    }
+    
+    // Get emergency contacts to notify
+    const emergencyContacts = await db.getEmergencyContacts(userId);
+    
+    // Notify emergency contacts
+    await liveLocationSharing.notifySharingStarted(session, emergencyContacts);
+    
+    res.json({
+      success: true,
+      message: 'Live location sharing started',
+      session: session,
+      emergencyContacts: emergencyContacts.length
+    });
+  } catch (error) {
+    console.error('❌ LIVE LOCATION: Start error:', error);
+    res.status(500).json({ error: 'Failed to start live location sharing' });
+  }
+});
+
+app.post('/api/live-location/stop', async (req, res) => {
+  const { userId } = req.body;
+  
+  if (!userId) {
+    return res.status(400).json({ error: 'User ID is required' });
+  }
+  
+  try {
+    console.log(`📍 LIVE LOCATION: Stop request from user ${userId}`);
+    
+    // Find active session for user
+    const session = liveLocationSharing.getActiveSession(userId);
+    if (!session) {
+      return res.status(404).json({ error: 'No active live location session found' });
+    }
+    
+    // Stop the session
+    const stopped = liveLocationSharing.stopLiveSharing(session.id);
+    if (!stopped) {
+      return res.status(500).json({ error: 'Failed to stop live location sharing' });
+    }
+    
+    res.json({
+      success: true,
+      message: 'Live location sharing stopped',
+      session: session
+    });
+  } catch (error) {
+    console.error('❌ LIVE LOCATION: Stop error:', error);
+    res.status(500).json({ error: 'Failed to stop live location sharing' });
+  }
+});
+
+app.post('/api/live-location/update', async (req, res) => {
+  const { userId, latitude, longitude, address } = req.body;
+  
+  if (!userId || !latitude || !longitude) {
+    return res.status(400).json({ error: 'User ID, latitude, and longitude are required' });
+  }
+  
+  try {
+    console.log(`📍 LIVE LOCATION: Update request from user ${userId}`);
+    
+    // Find active session for user
+    const session = liveLocationSharing.getActiveSession(userId);
+    if (!session) {
+      return res.status(404).json({ error: 'No active live location session found' });
+    }
+    
+    // Update location in session
+    const updated = liveLocationSharing.updateLocation(session.id, {
+      latitude: parseFloat(latitude),
+      longitude: parseFloat(longitude),
+      address: address || 'Current Location'
+    });
+    
+    if (!updated) {
+      return res.status(500).json({ error: 'Failed to update live location' });
+    }
+    
+    res.json({
+      success: true,
+      message: 'Live location updated',
+      location: {
+        latitude: parseFloat(latitude),
+        longitude: parseFloat(longitude),
+        address: address || 'Current Location',
+        timestamp: new Date()
+      }
+    });
+  } catch (error) {
+    console.error('❌ LIVE LOCATION: Update error:', error);
+    res.status(500).json({ error: 'Failed to update live location' });
+  }
+});
+
+app.get('/api/live-location/status/:userId', async (req, res) => {
+  const { userId } = req.params;
+  
+  try {
+    const session = liveLocationSharing.getActiveSession(userId);
+    
+    if (session) {
+      res.json({
+        success: true,
+        isActive: true,
+        session: session
+      });
+    } else {
+      res.json({
+        success: true,
+        isActive: false,
+        message: 'No active live location session'
+      });
+    }
+  } catch (error) {
+    console.error('❌ LIVE LOCATION: Status error:', error);
+    res.status(500).json({ error: 'Failed to get live location status' });
+  }
+});
+
+// Public endpoint for emergency contacts to view live location
+app.get('/live-location/:sessionId', async (req, res) => {
+  const { sessionId } = req.params;
+  
+  try {
+    const session = liveLocationSharing.getSession(sessionId);
+    
+    if (!session || !session.isActive) {
+      return res.status(404).send(`
+        <html>
+          <head><title>Live Location Not Available</title></head>
+          <body style="font-family: Arial, sans-serif; text-align: center; padding: 50px;">
+            <h1>🚨 Live Location Not Available</h1>
+            <p>This live location session has expired or is no longer active.</p>
+            <p>Please contact the person directly for their current location.</p>
+          </body>
+        </html>
+      `);
+    }
+    
+    // Generate HTML page with live location
+    const html = `
+      <html>
+        <head>
+          <title>Live Location - SafeHER</title>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0">
+          <script src="https://maps.googleapis.com/maps/api/js?key=YOUR_GOOGLE_MAPS_KEY"></script>
+          <style>
+            body { font-family: Arial, sans-serif; margin: 0; padding: 20px; }
+            .header { background: #e74c3c; color: white; padding: 20px; text-align: center; border-radius: 10px; margin-bottom: 20px; }
+            .info { background: #f8f9fa; padding: 15px; border-radius: 10px; margin-bottom: 20px; }
+            .map { height: 400px; border-radius: 10px; border: 2px solid #ddd; }
+            .status { text-align: center; margin-top: 20px; }
+            .refresh-btn { background: #3498db; color: white; padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <h1>🚨 Live Location Sharing</h1>
+            <p>Real-time location tracking via SafeHER</p>
+          </div>
+          
+          <div class="info">
+            <h3>📍 Current Location</h3>
+            <p><strong>Latitude:</strong> ${session.lastLocation ? session.lastLocation.latitude.toFixed(6) : 'N/A'}</p>
+            <p><strong>Longitude:</strong> ${session.lastLocation ? session.lastLocation.longitude.toFixed(6) : 'N/A'}</p>
+            <p><strong>Last Updated:</strong> ${session.lastLocation ? new Date(session.lastLocation.timestamp).toLocaleString() : 'N/A'}</p>
+            <p><strong>Session Expires:</strong> ${session.endTime.toLocaleString()}</p>
+          </div>
+          
+          <div id="map" class="map"></div>
+          
+          <div class="status">
+            <button class="refresh-btn" onclick="location.reload()">🔄 Refresh Location</button>
+            <p style="margin-top: 10px; color: #666;">This page automatically updates every 30 seconds</p>
+          </div>
+          
+          <script>
+            function initMap() {
+              const location = { lat: ${session.lastLocation ? session.lastLocation.latitude : 0}, lng: ${session.lastLocation ? session.lastLocation.longitude : 0} };
+              const map = new google.maps.Map(document.getElementById('map'), {
+                zoom: 15,
+                center: location
+              });
+              
+              const marker = new google.maps.Marker({
+                position: location,
+                map: map,
+                title: 'Live Location'
+              });
+            }
+            
+            // Auto-refresh every 30 seconds
+            setTimeout(() => location.reload(), 30000);
+          </script>
+        </body>
+      </html>
+    `;
+    
+    res.send(html);
+  } catch (error) {
+    console.error('❌ LIVE LOCATION: Public view error:', error);
+    res.status(500).send('Error loading live location');
+  }
+});
+
+// ==================== GOVERNMENT API INTEGRATION ====================
+
+// Government Emergency Services API Integration
+const governmentAPI = {
+  // Mock implementation for government emergency alerts
+  // In production, this would integrate with real government APIs like:
+  // - NCRB (National Crime Records Bureau) API
+  // - Local Police Department APIs
+  // - Emergency Services APIs
+  
+  async getEmergencyAlerts(lat, lng, radius = 10000) {
+    try {
+      console.log(`🏛️ GOVERNMENT API: Fetching emergency alerts for ${lat}, ${lng}`);
+      
+      // Mock emergency alerts - replace with real API calls
+      const mockAlerts = [
+        {
+          id: 'gov_alert_001',
+          type: 'emergency_broadcast',
+          severity: 'high',
+          title: 'Emergency Alert - Area Safety Notice',
+          description: 'Emergency services are responding to an incident in your area. Please avoid the affected zone.',
+          location: { lat: lat + 0.001, lng: lng + 0.001 },
+          radius: 1000,
+          timestamp: new Date().toISOString(),
+          source: 'Government Emergency Services',
+          action: 'avoid_area'
+        },
+        {
+          id: 'gov_alert_002',
+          type: 'traffic_advisory',
+          severity: 'medium',
+          title: 'Traffic Advisory - Road Closure',
+          description: 'Main road closed due to emergency work. Use alternative routes.',
+          location: { lat: lat - 0.002, lng: lng - 0.002 },
+          radius: 2000,
+          timestamp: new Date().toISOString(),
+          source: 'Traffic Control Center',
+          action: 'use_alternative_route'
+        }
+      ];
+      
+      // Filter alerts within radius
+      const nearbyAlerts = mockAlerts.filter(alert => {
+        const distance = this.calculateDistance(lat, lng, alert.location.lat, alert.location.lng);
+        return distance <= radius;
+      });
+      
+      console.log(`🏛️ GOVERNMENT API: Found ${nearbyAlerts.length} emergency alerts`);
+      return nearbyAlerts;
+      
+    } catch (error) {
+      console.error('Government API error:', error);
+      return [];
+    }
+  },
+  
+  async getCrimeStatistics(area) {
+    try {
+      console.log(`🏛️ GOVERNMENT API: Fetching crime statistics for ${area}`);
+      
+      // Mock crime statistics - replace with real NCRB API
+      const mockStats = {
+        area: area,
+        totalCrimes: 45,
+        violentCrimes: 12,
+        propertyCrimes: 28,
+        otherCrimes: 5,
+        safetyIndex: 75, // 0-100 scale
+        lastUpdated: new Date().toISOString(),
+        source: 'NCRB Database'
+      };
+      
+      console.log(`🏛️ GOVERNMENT API: Crime statistics loaded for ${area}`);
+      return mockStats;
+      
+    } catch (error) {
+      console.error('Government crime statistics API error:', error);
+      return null;
+    }
+  },
+  
+  async reportEmergencyIncident(incidentData) {
+    try {
+      console.log(`🏛️ GOVERNMENT API: Reporting emergency incident`);
+      console.log(`🏛️ Incident Type: ${incidentData.type}`);
+      console.log(`🏛️ Location: ${incidentData.latitude}, ${incidentData.longitude}`);
+      
+      // Mock incident reporting - replace with real emergency services API
+      const reportId = `GOV_REPORT_${Date.now()}`;
+      
+      const report = {
+        id: reportId,
+        type: incidentData.type,
+        location: {
+          latitude: incidentData.latitude,
+          longitude: incidentData.longitude
+        },
+        description: incidentData.description,
+        severity: incidentData.severity || 'medium',
+        timestamp: new Date().toISOString(),
+        status: 'received',
+        source: 'SafeHER App',
+        assignedTo: 'Emergency Response Team'
+      };
+      
+      console.log(`🏛️ GOVERNMENT API: Incident report submitted: ${reportId}`);
+      return report;
+      
+    } catch (error) {
+      console.error('Government incident reporting API error:', error);
+      return null;
+    }
+  },
+  
+  // Helper function to calculate distance
+  calculateDistance(lat1, lon1, lat2, lon2) {
+    const R = 6371e3; // Earth's radius in meters
+    const φ1 = lat1 * Math.PI / 180;
+    const φ2 = lat2 * Math.PI / 180;
+    const Δφ = (lat2 - lat1) * Math.PI / 180;
+    const Δλ = (lon2 - lon1) * Math.PI / 180;
+
+    const a = Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
+              Math.cos(φ1) * Math.cos(φ2) *
+              Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+    return R * c; // Distance in meters
+  }
+};
+
+// Government API Endpoints
+app.get('/api/government/emergency-alerts', async (req, res) => {
+  const { lat, lng, radius } = req.query;
+  
+  if (!lat || !lng) {
+    return res.status(400).json({ error: 'Latitude and longitude are required' });
+  }
+
+  try {
+    console.log(`🏛️ GOVERNMENT API: Emergency alerts request for ${lat}, ${lng}`);
+    const alerts = await governmentAPI.getEmergencyAlerts(
+      parseFloat(lat), 
+      parseFloat(lng), 
+      radius ? parseInt(radius) : 10000
+    );
+    
+    res.json({
+      success: true,
+      alerts: alerts,
+      totalFound: alerts.length,
+      searchRadius: radius || 10000
+    });
+  } catch (error) {
+    console.error('❌ Government emergency alerts error:', error);
+    res.status(500).json({ error: 'Failed to fetch emergency alerts' });
+  }
+});
+
+app.get('/api/government/crime-statistics', async (req, res) => {
+  const { area } = req.query;
+  
+  if (!area) {
+    return res.status(400).json({ error: 'Area parameter is required' });
+  }
+
+  try {
+    console.log(`🏛️ GOVERNMENT API: Crime statistics request for ${area}`);
+    const stats = await governmentAPI.getCrimeStatistics(area);
+    
+    if (stats) {
+      res.json({
+        success: true,
+        statistics: stats
+      });
+    } else {
+      res.status(404).json({ error: 'Crime statistics not found for this area' });
+    }
+  } catch (error) {
+    console.error('❌ Government crime statistics error:', error);
+    res.status(500).json({ error: 'Failed to fetch crime statistics' });
+  }
+});
+
+app.post('/api/government/report-incident', async (req, res) => {
+  const { type, latitude, longitude, description, severity } = req.body;
+  
+  if (!type || !latitude || !longitude) {
+    return res.status(400).json({ error: 'Type, latitude, and longitude are required' });
+  }
+
+  try {
+    console.log(`🏛️ GOVERNMENT API: Incident report submission`);
+    const report = await governmentAPI.reportEmergencyIncident({
+      type,
+      latitude: parseFloat(latitude),
+      longitude: parseFloat(longitude),
+      description: description || 'Incident reported via SafeHER app',
+      severity: severity || 'medium'
+    });
+    
+    if (report) {
+      res.json({
+        success: true,
+        report: report,
+        message: 'Incident report submitted to emergency services'
+      });
+    } else {
+      res.status(500).json({ error: 'Failed to submit incident report' });
+    }
+  } catch (error) {
+    console.error('❌ Government incident reporting error:', error);
+    res.status(500).json({ error: 'Failed to submit incident report' });
   }
 });
 

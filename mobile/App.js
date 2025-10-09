@@ -31,6 +31,11 @@ Notifications.setNotificationHandler({
 
 const API_BASE_URL = __DEV__ ? 'http://192.168.1.3:5000/api' : 'http://localhost:5000/api';
 
+// Helper function to generate unique keys
+const generateUniqueKey = (prefix, index, item) => {
+  return `${prefix}-${index}-${item.title || item.name || ''}-${Date.now()}`;
+};
+
 export default function App() {
   const [location, setLocation] = useState(null);
   const [errorMsg, setErrorMsg] = useState(null);
@@ -44,6 +49,18 @@ export default function App() {
   const [geofences, setGeofences] = useState([]);
   const [activeTab, setActiveTab] = useState('dashboard');
   
+  // Auto-SOS state for stationary detection in unsafe zones
+  const [lastMovementLocation, setLastMovementLocation] = useState(null);
+  const [stationaryStartTime, setStationaryStartTime] = useState(null);
+  const [autoSOSEnabled, setAutoSOSEnabled] = useState(true);
+  const STATIONARY_THRESHOLD_METERS = 50; // Consider stationary if moved less than 50m
+  const STATIONARY_TIME_THRESHOLD_MS = 300000; // 5 minutes
+  
+  // Live Location Sharing state
+  const [isLiveSharing, setIsLiveSharing] = useState(false);
+  const [liveSharingSession, setLiveSharingSession] = useState(null);
+  const [liveSharingDuration, setLiveSharingDuration] = useState(3600000); // 1 hour default
+  
   // HERE API States
   const [hereAddress, setHereAddress] = useState(null);
   const [nearbyPlaces, setNearbyPlaces] = useState([]);
@@ -53,6 +70,12 @@ export default function App() {
   const [mapImage, setMapImage] = useState(null);
   const [hereLoading, setHereLoading] = useState(false);
   const [notifications, setNotifications] = useState([]);
+  
+  // Heatmap search state
+  const [searchLocation, setSearchLocation] = useState('');
+  const [searchResults, setSearchResults] = useState([]);
+  const [selectedLocation, setSelectedLocation] = useState(null);
+  const [isSearching, setIsSearching] = useState(false);
   
   // Geofence creation modal state
   const [showGeofenceModal, setShowGeofenceModal] = useState(false);
@@ -77,6 +100,7 @@ export default function App() {
     // Load geofences when user logs in
     if (user && user.id) {
       loadGeofences();
+      checkLiveSharingStatus();
     }
   }, [user]);
 
@@ -89,6 +113,21 @@ export default function App() {
       }
     };
   }, [locationSubscription]);
+
+  // Load heatmap data automatically when location is available
+  useEffect(() => {
+    if (location && !selectedLocation) {
+      // Load heatmap for current location by default
+      loadHeatmapForLocation(location.latitude, location.longitude);
+    }
+  }, [location]);
+
+  // Load heatmap when selected location changes
+  useEffect(() => {
+    if (selectedLocation) {
+      loadHeatmapForLocation(selectedLocation.latitude, selectedLocation.longitude);
+    }
+  }, [selectedLocation]);
 
   const requestPermissions = async () => {
     try {
@@ -263,7 +302,7 @@ export default function App() {
           
           // Add to notifications list
           const notification = {
-            id: Date.now() + index,
+            id: `${Date.now()}-${Math.random()}-${index}`, // Unique ID for each notification
             message: alertMessage,
             timestamp: new Date(),
             type: alert.type,
@@ -274,6 +313,17 @@ export default function App() {
       }
       
       console.log(`✅ Location update completed successfully\n`);
+      
+      // Check for auto-SOS in unsafe zones (stationary detection)
+      if (autoSOSEnabled) {
+        checkStationaryInUnsafeZone(coords, response.data.geofenceAlerts);
+      }
+      
+      // Update live location sharing if active
+      if (isLiveSharing) {
+        updateLiveLocation(coords);
+      }
+      
     } catch (error) {
       console.error(`\n❌ MOBILE: Location update error:`);
       console.error(`❌ Location: ${coords.latitude}, ${coords.longitude}`);
@@ -285,6 +335,190 @@ export default function App() {
       // The app will still work without backend connection
     }
   };
+  
+  // Auto-SOS: Check if user is stationary in unsafe zone
+  const checkStationaryInUnsafeZone = (currentLocation, geofenceAlerts) => {
+    try {
+      console.log(`\n🔍 AUTO-SOS: Checking stationary status in unsafe zones`);
+      
+      // Check if user is in any unsafe zone
+      const isInUnsafeZone = geofenceAlerts && geofenceAlerts.some(alert => 
+        alert.type === 'unsafe' && alert.alertType === 'entry'
+      );
+      
+      if (!isInUnsafeZone) {
+        // Reset stationary tracking if not in unsafe zone
+        if (stationaryStartTime) {
+          console.log(`✅ AUTO-SOS: User left unsafe zone, resetting stationary timer`);
+          setStationaryStartTime(null);
+          setLastMovementLocation(null);
+        }
+        return;
+      }
+      
+      console.log(`⚠️ AUTO-SOS: User is in UNSAFE zone`);
+      
+      // Calculate distance from last movement location
+      if (lastMovementLocation) {
+        const distance = calculateDistance(
+          currentLocation.latitude,
+          currentLocation.longitude,
+          lastMovementLocation.latitude,
+          lastMovementLocation.longitude
+        );
+        
+        console.log(`📏 AUTO-SOS: Distance from last movement: ${distance.toFixed(2)}m`);
+        
+        if (distance > STATIONARY_THRESHOLD_METERS) {
+          // User has moved significantly, reset timer
+          console.log(`✅ AUTO-SOS: User moved ${distance.toFixed(2)}m, resetting timer`);
+          setLastMovementLocation(currentLocation);
+          setStationaryStartTime(Date.now());
+        } else {
+          // User is stationary, check duration
+          const stationaryDuration = Date.now() - stationaryStartTime;
+          console.log(`⏱️ AUTO-SOS: Stationary for ${(stationaryDuration / 1000).toFixed(0)}s`);
+          
+          if (stationaryDuration >= STATIONARY_TIME_THRESHOLD_MS) {
+            // Trigger auto-SOS
+            console.log(`🚨 AUTO-SOS: TRIGGERING AUTOMATIC SOS!`);
+            console.log(`🚨 Reason: Stationary in unsafe zone for ${(stationaryDuration / 60000).toFixed(1)} minutes`);
+            
+            Alert.alert(
+              '🚨 Auto-SOS Triggered',
+              `You've been stationary in an unsafe zone for ${(stationaryDuration / 60000).toFixed(1)} minutes. Emergency contacts will be notified.`,
+              [
+                { text: 'Cancel', onPress: () => {
+                  console.log(`❌ AUTO-SOS: User cancelled auto-SOS`);
+                  setStationaryStartTime(null);
+                  setLastMovementLocation(null);
+                }, style: 'cancel' },
+                { text: 'Send SOS', onPress: () => {
+                  triggerSOS();
+                  setStationaryStartTime(null);
+                  setLastMovementLocation(null);
+                }}
+              ]
+            );
+          }
+        }
+      } else {
+        // First time in unsafe zone, start tracking
+        console.log(`🆕 AUTO-SOS: Starting stationary tracking in unsafe zone`);
+        setLastMovementLocation(currentLocation);
+        setStationaryStartTime(Date.now());
+      }
+    } catch (error) {
+      console.error(`❌ AUTO-SOS: Error in stationary detection:`, error);
+    }
+  };
+  
+  // Helper function to calculate distance between two coordinates (Haversine formula)
+  const calculateDistance = (lat1, lon1, lat2, lon2) => {
+    const R = 6371e3; // Earth's radius in meters
+    const φ1 = lat1 * Math.PI / 180;
+    const φ2 = lat2 * Math.PI / 180;
+    const Δφ = (lat2 - lat1) * Math.PI / 180;
+    const Δλ = (lon2 - lon1) * Math.PI / 180;
+
+    const a = Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
+              Math.cos(φ1) * Math.cos(φ2) *
+              Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+    return R * c; // Distance in meters
+  };
+  
+  // Live Location Sharing Functions
+  const startLiveLocationSharing = async () => {
+    try {
+      console.log(`\n📍 LIVE LOCATION: Starting live sharing for user ${user.id}`);
+      
+      const response = await axios.post(`${API_BASE_URL}/live-location/start`, {
+        userId: user.id,
+        duration: liveSharingDuration
+      });
+      
+      if (response.data.success) {
+        setIsLiveSharing(true);
+        setLiveSharingSession(response.data.session);
+
+        
+        Alert.alert(
+          '📍 Live Location Sharing Started',
+          `Your location is now being shared with ${response.data.emergencyContacts} emergency contacts.\n\nSession expires: ${new Date(response.data.session.endTime).toLocaleString()}`,
+          [{ text: 'OK' }]
+        );
+        
+        console.log(`✅ LIVE LOCATION: Sharing started successfully`);
+      }
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error starting live sharing:', error);
+      Alert.alert('Error', 'Failed to start live location sharing');
+    }
+  };
+  
+  const stopLiveLocationSharing = async () => {
+    try {
+      console.log(`\n📍 LIVE LOCATION: Stopping live sharing for user ${user.id}`);
+      
+      const response = await axios.post(`${API_BASE_URL}/live-location/stop`, {
+        userId: user.id
+      });
+      
+      if (response.data.success) {
+        setIsLiveSharing(false);
+        setLiveSharingSession(null);
+        
+        Alert.alert(
+          '🛑 Live Location Sharing Stopped',
+          'Your location is no longer being shared with emergency contacts.',
+          [{ text: 'OK' }]
+        );
+        
+        console.log(`✅ LIVE LOCATION: Sharing stopped successfully`);
+      }
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error stopping live sharing:', error);
+      Alert.alert('Error', 'Failed to stop live location sharing');
+    }
+  };
+  
+  const updateLiveLocation = async (coords) => {
+    if (!isLiveSharing || !liveSharingSession) return;
+    
+    try {
+      console.log(`📍 LIVE LOCATION: Updating location for session ${liveSharingSession.id}`);
+      
+      await axios.post(`${API_BASE_URL}/live-location/update`, {
+        userId: user.id,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        address: 'Current Location'
+      });
+      
+      console.log(`✅ LIVE LOCATION: Location updated successfully`);
+
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error updating location:', error);
+    }
+  };
+  
+  const checkLiveSharingStatus = async () => {
+    try {
+      const response = await axios.get(`${API_BASE_URL}/live-location/status/${user.id}`);
+      
+      if (response.data.success && response.data.isActive) {
+        setIsLiveSharing(true);
+        setLiveSharingSession(response.data.session);
+      } else {
+        setIsLiveSharing(false);
+        setLiveSharingSession(null);
+      }
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error checking status:', error);
+    }
+  };
 
   const startLocationTracking = async () => {
     try {
@@ -292,15 +526,15 @@ export default function App() {
       console.log(`📍 User: ${user.name} (${user.id})`);
       console.log(`📍 Timestamp: ${new Date().toISOString()}`);
       
-      // Request background location permission
-      const { status } = await Location.requestBackgroundPermissionsAsync();
+      // Check if we have foreground location permission
+      const { status } = await Location.getForegroundPermissionsAsync();
       if (status !== 'granted') {
-        console.log(`❌ Background location permission not granted`);
-        Alert.alert('Permission Required', 'Background location permission is required for geofencing alerts');
+        console.log(`❌ Foreground location permission not granted`);
+        Alert.alert('Permission Required', 'Location permission is required for tracking. Please enable it in settings.');
         return;
       }
       
-      console.log(`✅ Background location permission granted`);
+      console.log(`✅ Location permission granted (Expo Go mode - foreground only)`);
       
       // Start watching position
       const subscription = await Location.watchPositionAsync(
@@ -952,6 +1186,64 @@ export default function App() {
     }
   };
 
+  // Location Search Functions
+  const searchLocationByName = async (query) => {
+    if (!query.trim()) {
+      setSearchResults([]);
+      return;
+    }
+
+    try {
+      setIsSearching(true);
+      console.log(`🔍 MOBILE: Searching location: ${query}`);
+      
+      const response = await axios.get(`${API_BASE_URL}/here/forward-geocode`, {
+        params: { query }
+      });
+      
+      setSearchResults(response.data.results || []);
+      console.log(`✅ MOBILE: Found ${response.data.results?.length || 0} location results`);
+      
+    } catch (error) {
+      console.error('❌ MOBILE: Location search error:', error);
+      Alert.alert('Error', 'Failed to search location');
+      setSearchResults([]);
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const selectLocation = (locationResult) => {
+    setSelectedLocation(locationResult);
+    setSearchLocation(locationResult.formattedAddress);
+    setSearchResults([]);
+    
+    // Load heatmap data for selected location
+    loadHeatmapForLocation(locationResult.latitude, locationResult.longitude);
+  };
+
+  const loadHeatmapForLocation = async (lat, lng) => {
+    try {
+      console.log(`🗺️ MOBILE: Loading heatmap for location: ${lat}, ${lng}`);
+      
+      const response = await axios.get(`${API_BASE_URL}/crime/heatmap`, {
+        params: { lat, lng, radius: 5000 }
+      });
+      
+      setHeatmapData(response.data.heatmap || []);
+      console.log(`✅ MOBILE: Heatmap loaded: ${response.data.heatmap?.length || 0} incidents`);
+      
+      Alert.alert(
+        'Heatmap Loaded',
+        `Found ${response.data.heatmap?.length || 0} crime incidents in the area`
+      );
+      
+    } catch (error) {
+      console.error('❌ MOBILE: Error loading heatmap:', error);
+      Alert.alert('Error', 'Failed to load heatmap data');
+    }
+  };
+
   const loadGeofences = async () => {
     if (!user || !user.id) {
       console.log('⚠️ No user logged in, cannot load geofences');
@@ -1050,8 +1342,45 @@ export default function App() {
               color={isTracking ? "#4CAF50" : "#666"} 
             />
             <Text style={styles.statusText}>
-              {isTracking ? 'Geofencing Active' : 'Geofencing Off'}
+              {isTracking ? 'Tracking Active' : 'Tracking Off'}
             </Text>
+            <Text style={styles.expoGoNote}>
+              (Foreground only in Expo Go)
+            </Text>
+            
+            {/* Auto-SOS Toggle */}
+            <TouchableOpacity 
+              style={styles.autoSOSToggle}
+              onPress={() => setAutoSOSEnabled(!autoSOSEnabled)}
+            >
+              <Ionicons 
+                name={autoSOSEnabled ? "shield-checkmark" : "shield-outline"} 
+                size={20} 
+                color={autoSOSEnabled ? "#4CAF50" : "#666"} 
+              />
+              <Text style={[styles.autoSOSText, { color: autoSOSEnabled ? "#4CAF50" : "#666" }]}>
+                Auto-SOS {autoSOSEnabled ? 'ON' : 'OFF'}
+              </Text>
+            </TouchableOpacity>
+            
+            {/* Live Location Sharing Status */}
+            <View style={styles.liveSharingStatus}>
+              <Ionicons 
+                name={isLiveSharing ? "location" : "location-outline"} 
+                size={18} 
+                color={isLiveSharing ? "#e74c3c" : "#666"} 
+              />
+              <Text style={[styles.liveSharingText, { color: isLiveSharing ? "#e74c3c" : "#666" }]}>
+                Live Sharing {isLiveSharing ? 'ACTIVE' : 'OFF'}
+              </Text>
+            </View>
+            {isLiveSharing && liveSharingSession && (
+              <View style={styles.liveSharingStatus}>
+                <Text style={styles.liveSharingExpiry}>
+                  Expires: {new Date(liveSharingSession.endTime).toLocaleTimeString()}
+                </Text>
+              </View>
+            )}
           </View>
           
           <View style={styles.statusCard}>
@@ -1061,6 +1390,90 @@ export default function App() {
             </Text>
           </View>
         </View>
+
+        {/* HERE-Powered Safety Overview */}
+        {location && (
+          <View style={styles.safetyOverview}>
+            <Text style={styles.sectionTitle}>🛡️ Safety Overview</Text>
+            
+            {/* Quick Safety Actions */}
+            <View style={styles.quickActions}>
+              <TouchableOpacity 
+                style={[styles.quickActionButton, styles.primaryButton]} 
+                onPress={() => getHereAddress(location.latitude, location.longitude)}
+                disabled={hereLoading}
+              >
+                <Ionicons name="home" size={20} color="#fff" />
+                <Text style={styles.quickActionText}>Get Address</Text>
+              </TouchableOpacity>
+              
+              <TouchableOpacity 
+                style={[styles.quickActionButton, styles.secondaryButton]} 
+                onPress={() => searchNearbyPlaces(location.latitude, location.longitude)}
+                disabled={hereLoading}
+              >
+                <Ionicons name="medical" size={20} color="#667eea" />
+                <Text style={[styles.quickActionText, styles.secondaryButtonText]}>Safety Places</Text>
+              </TouchableOpacity>
+              
+              <TouchableOpacity 
+                style={[styles.quickActionButton, styles.tertiaryButton]} 
+                onPress={() => getWeatherConditions(location.latitude, location.longitude)}
+                disabled={hereLoading}
+              >
+                <Ionicons name="partly-sunny" size={20} color="#28a745" />
+                <Text style={[styles.quickActionText, styles.tertiaryButtonText]}>Weather</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Current Location Info */}
+            {hereAddress && (
+              <View style={styles.locationInfo}>
+                <Text style={styles.locationTitle}>📍 Current Location</Text>
+                <Text style={styles.locationAddress}>{hereAddress.formattedAddress}</Text>
+                {hereAddress.city && (
+                  <Text style={styles.locationCity}>{hereAddress.city}, {hereAddress.state}</Text>
+                )}
+              </View>
+            )}
+
+            {/* Nearby Safety Places */}
+            {nearbyPlaces.length > 0 && (
+              <View style={styles.nearbyPlaces}>
+                <Text style={styles.nearbyTitle}>🏥 Nearby Safety Places ({nearbyPlaces.length})</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                  <View style={styles.placesContainer}>
+                    {nearbyPlaces.slice(0, 3).map((place, index) => (
+                      <View key={`place-${index}-${place.title}-${place.distance}`} style={styles.placeCard}>
+                        <Text style={styles.placeIcon}>{place.icon}</Text>
+                        <Text style={styles.placeTitle}>{place.title}</Text>
+                        <Text style={styles.placeDistance}>{place.distance.toFixed(0)}m</Text>
+                      </View>
+                    ))}
+                  </View>
+                </ScrollView>
+              </View>
+            )}
+
+            {/* Weather Safety */}
+            {weatherConditions && (
+              <View style={styles.weatherSafety}>
+                <Text style={styles.weatherTitle}>🌤️ Weather Safety</Text>
+                <View style={styles.weatherCard}>
+                  <Text style={styles.weatherMain}>{weatherConditions.weatherDescription}</Text>
+                  <Text style={styles.weatherDetail}>
+                    {weatherConditions.temperature}°C • {weatherConditions.humidity}% humidity
+                  </Text>
+                  <Text style={styles.weatherDetail}>
+                    Safety Level: <Text style={[styles.safetyLevel, styles[`safety${weatherConditions.safetyLevel}`]]}>
+                      {weatherConditions.safetyLevel}
+                    </Text>
+                  </Text>
+                </View>
+              </View>
+            )}
+          </View>
+        )}
 
         {/* Action Buttons */}
         <View style={styles.actionButtons}>
@@ -1085,6 +1498,51 @@ export default function App() {
             <Ionicons name="warning" size={24} color="#fff" />
             <Text style={styles.actionButtonText}>SOS</Text>
           </TouchableOpacity>
+        </View>
+        
+        {/* Live Location Sharing Controls */}
+        <View style={styles.liveSharingControls}>
+          <Text style={styles.sectionTitle}>📍 Live Location Sharing</Text>
+          <Text style={styles.sectionSubtitle}>
+            Share your real-time location with emergency contacts
+          </Text>
+          
+          <View style={styles.liveSharingButtons}>
+            {!isLiveSharing ? (
+              <TouchableOpacity 
+                style={[styles.actionButton, styles.liveSharingButton]} 
+                onPress={startLiveLocationSharing}
+              >
+                <Ionicons name="share" size={20} color="#fff" />
+                <Text style={[styles.actionButtonText, { fontSize: 14, fontWeight: '600' }]}>Start Live Sharing</Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity 
+                style={[styles.actionButton, styles.stopLiveSharingButton]} 
+                onPress={stopLiveLocationSharing}
+              >
+                <Ionicons name="stop" size={20} color="#fff" />
+                <Text style={[styles.actionButtonText, { fontSize: 14, fontWeight: '600' }]}>Stop Live Sharing</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+          
+          {isLiveSharing && liveSharingSession && (
+            <View style={styles.liveSharingInfo}>
+              <Text style={styles.liveSharingInfoText}>
+                📍 Session ID: {liveSharingSession.id}
+              </Text>
+              <Text style={styles.liveSharingInfoText}>
+                ⏰ Started: {new Date(liveSharingSession.startTime).toLocaleString()}
+              </Text>
+              <Text style={styles.liveSharingInfoText}>
+                🔗 Share URL: {liveSharingSession.shareUrl}
+              </Text>
+              <Text style={[styles.liveSharingInfoText, { color: '#e74c3c', fontWeight: '600', marginTop: 8 }]}>
+                💡 Emergency contacts can view your live location using the URL above
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* Map View */}
@@ -1233,261 +1691,6 @@ export default function App() {
     </ScrollView>
   );
 
-  const HereApiScreen = () => (
-    <ScrollView style={styles.container}>
-      <SafeAreaView>
-        <View style={styles.header}>
-          <Text style={styles.headerTitle}>SafeHER HERE APIs</Text>
-          <Text style={styles.headerSubtitle}>Professional location services</Text>
-        </View>
-
-        {/* Loading Indicator */}
-        {hereLoading && (
-          <View style={styles.loadingContainer}>
-            <Text style={styles.loadingText}>Loading HERE API data...</Text>
-          </View>
-        )}
-
-        {/* Location Context */}
-        {location && (
-          <View style={styles.locationContext}>
-            <Text style={styles.contextTitle}>📍 Current Location</Text>
-            <Text style={styles.contextText}>Lat: {location.latitude.toFixed(6)}</Text>
-            <Text style={styles.contextText}>Lng: {location.longitude.toFixed(6)}</Text>
-            
-            <TouchableOpacity 
-              style={styles.actionButton} 
-              onPress={() => loadAllHereData(location.latitude, location.longitude)}
-              disabled={hereLoading}
-            >
-              <Ionicons name="rocket" size={24} color="#fff" />
-              <Text style={styles.actionButtonText}>Load All HERE Data</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* HERE API Controls */}
-        <View style={styles.hereControls}>
-          <Text style={styles.sectionTitle}>🔧 HERE API Controls</Text>
-          <View style={styles.controlsGrid}>
-            <TouchableOpacity 
-              style={[styles.controlButton, styles.primaryButton]} 
-              onPress={() => location && getHereAddress(location.latitude, location.longitude)}
-              disabled={hereLoading || !location}
-            >
-              <Ionicons name="home" size={20} color="#fff" />
-              <Text style={styles.controlButtonText}>Get Address</Text>
-            </TouchableOpacity>
-            
-            <TouchableOpacity 
-              style={[styles.controlButton, styles.secondaryButton]} 
-              onPress={() => location && searchNearbyPlaces(location.latitude, location.longitude)}
-              disabled={hereLoading || !location}
-            >
-              <Ionicons name="medical" size={20} color="#667eea" />
-              <Text style={[styles.controlButtonText, styles.secondaryButtonText]}>Find Safety Places</Text>
-            </TouchableOpacity>
-            
-            <TouchableOpacity 
-              style={[styles.controlButton, styles.tertiaryButton]} 
-              onPress={() => location && getTrafficConditions(location.latitude, location.longitude)}
-              disabled={hereLoading || !location}
-            >
-              <Ionicons name="car" size={20} color="#28a745" />
-              <Text style={[styles.controlButtonText, styles.tertiaryButtonText]}>Check Traffic</Text>
-            </TouchableOpacity>
-            
-            <TouchableOpacity 
-              style={[styles.controlButton, styles.quaternaryButton]} 
-              onPress={() => location && getWeatherConditions(location.latitude, location.longitude)}
-              disabled={hereLoading || !location}
-            >
-              <Ionicons name="partly-sunny" size={20} color="#ff6b6b" />
-              <Text style={[styles.controlButtonText, styles.quaternaryButtonText]}>Get Weather</Text>
-            </TouchableOpacity>
-            
-            <TouchableOpacity 
-              style={[styles.controlButton, styles.quinaryButton]} 
-              onPress={() => location && getMapImage(location.latitude, location.longitude)}
-              disabled={hereLoading || !location}
-            >
-              <Ionicons name="map" size={20} color="#9b59b6" />
-              <Text style={[styles.controlButtonText, styles.quinaryButtonText]}>Generate Map</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* HERE API Results */}
-        <View style={styles.hereResults}>
-          {/* Address Results */}
-          {hereAddress && (
-            <View style={styles.resultSection}>
-              <Text style={styles.resultTitle}>🏠 Address Information</Text>
-              <View style={styles.addressCard}>
-                <Text style={styles.addressText}>
-                  <Text style={styles.label}>Address: </Text>
-                  {hereAddress.formattedAddress}
-                </Text>
-                {hereAddress.street && (
-                  <Text style={styles.addressText}>
-                    <Text style={styles.label}>Street: </Text>
-                    {hereAddress.street}
-                  </Text>
-                )}
-                {hereAddress.city && (
-                  <Text style={styles.addressText}>
-                    <Text style={styles.label}>City: </Text>
-                    {hereAddress.city}
-                  </Text>
-                )}
-                {hereAddress.state && (
-                  <Text style={styles.addressText}>
-                    <Text style={styles.label}>State: </Text>
-                    {hereAddress.state}
-                  </Text>
-                )}
-                {hereAddress.postalCode && (
-                  <Text style={styles.addressText}>
-                    <Text style={styles.label}>Postal Code: </Text>
-                    {hereAddress.postalCode}
-                  </Text>
-                )}
-              </View>
-            </View>
-          )}
-
-          {/* Nearby Places Results */}
-          {nearbyPlaces.length > 0 && (
-            <View style={styles.resultSection}>
-              <Text style={styles.resultTitle}>🏥 Nearby Safety Places ({nearbyPlaces.length})</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <View style={styles.placesContainer}>
-                  {nearbyPlaces.map((place, index) => (
-                    <View key={index} style={styles.placeCard}>
-                      <Text style={styles.placeIcon}>{place.icon}</Text>
-                      <Text style={styles.placeTitle}>{place.title}</Text>
-                      <Text style={styles.placeAddress}>{place.address}</Text>
-                      <Text style={styles.placeDistance}>{place.distance.toFixed(0)}m away</Text>
-                      <Text style={styles.placeCategory}>{place.category}</Text>
-                      {place.phone && (
-                        <Text style={styles.placePhone}>{place.phone}</Text>
-                      )}
-                    </View>
-                  ))}
-                </View>
-              </ScrollView>
-            </View>
-          )}
-
-          {/* Traffic Conditions */}
-          {trafficConditions.length > 0 && (
-            <View style={styles.resultSection}>
-              <Text style={styles.resultTitle}>🚦 Traffic Conditions ({trafficConditions.length} incidents)</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <View style={styles.trafficContainer}>
-                  {trafficConditions.map((incident, index) => (
-                    <View key={index} style={styles.trafficCard}>
-                      <View style={styles.trafficSeverity}>
-                        <Text style={styles.trafficSeverityText}>{incident.severity}</Text>
-                      </View>
-                      <Text style={styles.trafficType}>{incident.type}</Text>
-                      <Text style={styles.trafficDescription}>{incident.description}</Text>
-                      <Text style={styles.trafficTime}>
-                        {new Date(incident.startTime).toLocaleString()}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              </ScrollView>
-            </View>
-          )}
-
-          {/* Weather Conditions */}
-          {weatherConditions && (
-            <View style={styles.resultSection}>
-              <Text style={styles.resultTitle}>🌤️ Weather Conditions</Text>
-              <View style={styles.weatherCard}>
-                <Text style={styles.weatherMain}>{weatherConditions.weatherDescription}</Text>
-                <Text style={styles.weatherDetail}>
-                  <Text style={styles.label}>Temperature: </Text>
-                  {weatherConditions.temperature}°C
-                </Text>
-                <Text style={styles.weatherDetail}>
-                  <Text style={styles.label}>Humidity: </Text>
-                  {weatherConditions.humidity}%
-                </Text>
-                <Text style={styles.weatherDetail}>
-                  <Text style={styles.label}>Wind Speed: </Text>
-                  {weatherConditions.windSpeed} km/h
-                </Text>
-                <Text style={styles.weatherDetail}>
-                  <Text style={styles.label}>Visibility: </Text>
-                  {weatherConditions.visibility} m
-                </Text>
-                <Text style={styles.weatherDetail}>
-                  <Text style={styles.label}>Safety Level: </Text>
-                  <Text style={[styles.safetyLevel, styles[`safety${weatherConditions.safetyLevel}`]]}>
-                    {weatherConditions.safetyLevel}
-                  </Text>
-                </Text>
-              </View>
-            </View>
-          )}
-
-          {/* Safe Route */}
-          {safeRoute && (
-            <View style={styles.resultSection}>
-              <Text style={styles.resultTitle}>🛣️ Safe Route Information</Text>
-              <View style={styles.routeCard}>
-                <Text style={styles.routeDetail}>
-                  <Text style={styles.label}>Distance: </Text>
-                  {(safeRoute.distance / 1000).toFixed(2)} km
-                </Text>
-                <Text style={styles.routeDetail}>
-                  <Text style={styles.label}>Duration: </Text>
-                  {Math.round(safeRoute.duration / 60)} minutes
-                </Text>
-                <Text style={styles.routeDetail}>
-                  <Text style={styles.label}>Safety Score: </Text>
-                  <Text style={[styles.safetyScore, styles[`score${safeRoute.safetyScore > 80 ? 'High' : safeRoute.safetyScore > 60 ? 'Medium' : 'Low'}`]]}>
-                    {safeRoute.safetyScore}/100
-                  </Text>
-                </Text>
-                <Text style={styles.routeDetail}>
-                  <Text style={styles.label}>Transport Mode: </Text>
-                  {safeRoute.transportMode}
-                </Text>
-              </View>
-            </View>
-          )}
-
-          {/* Map Image */}
-          {mapImage && (
-            <View style={styles.resultSection}>
-              <Text style={styles.resultTitle}>🗺️ Map Visualization</Text>
-              <View style={styles.mapContainer}>
-                <Image source={{ uri: mapImage }} style={styles.mapImage} />
-              </View>
-            </View>
-          )}
-
-          {/* No Data Message */}
-          {!hereAddress && nearbyPlaces.length === 0 && trafficConditions.length === 0 && !weatherConditions && !safeRoute && !mapImage && (
-            <View style={styles.noDataContainer}>
-              <Text style={styles.noDataIcon}>🗺️</Text>
-              <Text style={styles.noDataTitle}>No HERE API Data</Text>
-              <Text style={styles.noDataText}>
-                Click "Load All HERE Data" to fetch comprehensive location information
-              </Text>
-              {!location && (
-                <Text style={styles.warningText}>⚠️ Enable location services first</Text>
-              )}
-            </View>
-          )}
-        </View>
-      </SafeAreaView>
-    </ScrollView>
-  );
 
   const GeofencingScreen = () => (
     <ScrollView style={styles.container}>
@@ -1596,6 +1799,76 @@ export default function App() {
         <View style={styles.header}>
           <Text style={styles.headerTitle}>SafeHER Crime Reporting</Text>
         </View>
+
+        {/* HERE-Powered Location Context */}
+        {location && (
+          <View style={styles.locationContext}>
+            <Text style={styles.contextTitle}>📍 Incident Location</Text>
+            <Text style={styles.contextText}>Lat: {location.latitude.toFixed(6)}</Text>
+            <Text style={styles.contextText}>Lng: {location.longitude.toFixed(6)}</Text>
+            
+            {hereAddress && (
+              <View style={styles.addressInfo}>
+                <Text style={styles.addressTitle}>Address:</Text>
+                <Text style={styles.addressText}>{hereAddress.formattedAddress}</Text>
+                {hereAddress.city && (
+                  <Text style={styles.addressCity}>{hereAddress.city}, {hereAddress.state}</Text>
+                )}
+              </View>
+            )}
+            
+            <TouchableOpacity 
+              style={styles.addressButton}
+              onPress={() => getHereAddress(location.latitude, location.longitude)}
+              disabled={hereLoading}
+            >
+              <Ionicons name="location" size={20} color="#667eea" />
+              <Text style={styles.addressButtonText}>
+                {hereAddress ? 'Update Address' : 'Get Address'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Nearby Safety Resources */}
+        {nearbyPlaces.length > 0 && (
+          <View style={styles.safetyResources}>
+            <Text style={styles.sectionTitle}>🏥 Nearby Safety Resources</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View style={styles.placesContainer}>
+                {nearbyPlaces.slice(0, 5).map((place, index) => (
+                  <View key={`crime-place-${index}-${place.title}-${place.distance}`} style={styles.placeCard}>
+                    <Text style={styles.placeIcon}>{place.icon}</Text>
+                    <Text style={styles.placeTitle}>{place.title}</Text>
+                    <Text style={styles.placeAddress}>{place.address}</Text>
+                    <Text style={styles.placeDistance}>{place.distance.toFixed(0)}m away</Text>
+                    {place.phone && (
+                      <Text style={styles.placePhone}>{place.phone}</Text>
+                    )}
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+          </View>
+        )}
+
+        {/* Weather Safety Context */}
+        {weatherConditions && (
+          <View style={styles.weatherContext}>
+            <Text style={styles.sectionTitle}>🌤️ Weather Safety</Text>
+            <View style={styles.weatherCard}>
+              <Text style={styles.weatherMain}>{weatherConditions.weatherDescription}</Text>
+              <Text style={styles.weatherDetail}>
+                {weatherConditions.temperature}°C • {weatherConditions.humidity}% humidity
+              </Text>
+              <Text style={styles.weatherDetail}>
+                Safety Level: <Text style={[styles.safetyLevel, styles[`safety${weatherConditions.safetyLevel}`]]}>
+                  {weatherConditions.safetyLevel}
+                </Text>
+              </Text>
+            </View>
+          </View>
+        )}
         
         <TouchableOpacity style={styles.actionButton} onPress={reportCrime}>
           <Ionicons name="document-text-outline" size={24} color="#fff" />
@@ -1614,47 +1887,174 @@ export default function App() {
           <Text style={styles.headerTitle}>SafeHER Crime Heatmap</Text>
         </View>
 
-        {/* Location Context */}
-        {location && (
+        {/* Location Search */}
+        <View style={styles.searchContainer}>
+          <Text style={styles.searchTitle}>🔍 Search Location</Text>
+          <View style={styles.searchInputContainer}>
+            <Ionicons name="search" size={20} color="#666" style={styles.searchIcon} />
+            <TextInput
+              style={styles.searchInput}
+              value={searchLocation}
+              onChangeText={(text) => {
+                setSearchLocation(text);
+                // Debounce search
+                const timeoutId = setTimeout(() => {
+                  searchLocationByName(text);
+                }, 500);
+                return () => clearTimeout(timeoutId);
+              }}
+              placeholder="Enter city, address, or landmark..."
+              placeholderTextColor="#999"
+            />
+            {isSearching && (
+              <Text style={styles.searchingText}>Searching...</Text>
+            )}
+          </View>
+
+          {/* Search Results */}
+          {searchResults.length > 0 && (
+            <View style={styles.searchResults}>
+              {searchResults.slice(0, 5).map((result, index) => (
+                <TouchableOpacity
+                  key={`search-${index}-${result.formattedAddress}`}
+                  style={styles.searchResultItem}
+                  onPress={() => selectLocation(result)}
+                >
+                  <Ionicons name="location" size={16} color="#667eea" />
+                  <Text style={styles.searchResultText}>{result.formattedAddress}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
+        </View>
+
+        {/* Current Location Context */}
+        {location && !selectedLocation && (
           <View style={styles.locationContext}>
             <Text style={styles.contextTitle}>📍 Current Location</Text>
             <Text style={styles.contextText}>Lat: {location.latitude.toFixed(6)}</Text>
             <Text style={styles.contextText}>Lng: {location.longitude.toFixed(6)}</Text>
             <Text style={styles.contextText}>Searching within 5km radius</Text>
+            
+            {hereAddress && (
+              <View style={styles.addressInfo}>
+                <Text style={styles.addressTitle}>Address:</Text>
+                <Text style={styles.addressText}>{hereAddress.formattedAddress}</Text>
+                {hereAddress.city && (
+                  <Text style={styles.addressCity}>{hereAddress.city}, {hereAddress.state}</Text>
+                )}
+              </View>
+            )}
           </View>
         )}
 
-        {/* HSR Layout Context */}
-        <View style={styles.locationContext}>
-          <Text style={styles.contextTitle}>🏙️ HSR Layout, Bengaluru</Text>
-          <Text style={styles.contextText}>Pin Code: 560068</Text>
-          <Text style={styles.contextText}>Lat: 12.9141, Lng: 77.6382</Text>
-          <Text style={styles.contextText}>Searching within 3km radius</Text>
-        </View>
+        {/* Selected Location Context */}
+        {selectedLocation && (
+          <View style={styles.locationContext}>
+            <Text style={styles.contextTitle}>📍 Selected Location</Text>
+            <Text style={styles.contextText}>Lat: {selectedLocation.latitude.toFixed(6)}</Text>
+            <Text style={styles.contextText}>Lng: {selectedLocation.longitude.toFixed(6)}</Text>
+            <Text style={styles.contextText}>Searching within 5km radius</Text>
+            
+            <View style={styles.addressInfo}>
+              <Text style={styles.addressTitle}>Address:</Text>
+              <Text style={styles.addressText}>{selectedLocation.formattedAddress}</Text>
+            </View>
+            
+            <TouchableOpacity 
+              style={styles.clearLocationButton}
+              onPress={() => {
+                setSelectedLocation(null);
+                setSearchLocation('');
+                setHeatmapData([]);
+              }}
+            >
+              <Ionicons name="close-circle" size={20} color="#e74c3c" />
+              <Text style={styles.clearLocationText}>Clear Selection</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
-        {/* HSR Layout Button */}
-        <TouchableOpacity style={styles.actionButton} onPress={loadHSRHeatmapData}>
-          <Ionicons name="map" size={24} color="#fff" />
-          <Text style={styles.actionButtonText}>Load HSR Layout Heatmap</Text>
-        </TouchableOpacity>
+        {/* HERE-Powered Safety Features */}
+        {(location || selectedLocation) && (
+          <View style={styles.safetyFeatures}>
+            <Text style={styles.sectionTitle}>🛡️ Safety Features</Text>
+            
+            <View style={styles.featureButtons}>
+              <TouchableOpacity 
+                style={[styles.featureButton, styles.primaryButton]} 
+                onPress={() => {
+                  const coords = selectedLocation || location;
+                  searchNearbyPlaces(coords.latitude, coords.longitude);
+                }}
+                disabled={hereLoading}
+              >
+                <Ionicons name="medical" size={20} color="#fff" />
+                <Text style={styles.featureButtonText}>Safety Places</Text>
+              </TouchableOpacity>
+              
+              <TouchableOpacity 
+                style={[styles.featureButton, styles.secondaryButton]} 
+                onPress={() => {
+                  const coords = selectedLocation || location;
+                  getTrafficConditions(coords.latitude, coords.longitude);
+                }}
+                disabled={hereLoading}
+              >
+                <Ionicons name="car" size={20} color="#667eea" />
+                <Text style={[styles.featureButtonText, styles.secondaryButtonText]}>Traffic</Text>
+              </TouchableOpacity>
+              
+              <TouchableOpacity 
+                style={[styles.featureButton, styles.tertiaryButton]} 
+                onPress={() => {
+                  const coords = selectedLocation || location;
+                  getWeatherConditions(coords.latitude, coords.longitude);
+                }}
+                disabled={hereLoading}
+              >
+                <Ionicons name="partly-sunny" size={20} color="#28a745" />
+                <Text style={[styles.featureButtonText, styles.tertiaryButtonText]}>Weather</Text>
+              </TouchableOpacity>
+            </View>
 
-        {/* Load Current Location Data Button */}
-        <TouchableOpacity 
-          style={[styles.actionButton, styles.secondaryButton]} 
-          onPress={loadHeatmapData}
-        >
-          <Ionicons name="refresh" size={24} color="#667eea" />
-          <Text style={[styles.actionButtonText, styles.secondaryButtonText]}>Load Current Location Data</Text>
-        </TouchableOpacity>
+            {/* Nearby Safety Places */}
+            {nearbyPlaces.length > 0 && (
+              <View style={styles.nearbyPlaces}>
+                <Text style={styles.nearbyTitle}>🏥 Nearby Safety Places ({nearbyPlaces.length})</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                  <View style={styles.placesContainer}>
+                    {nearbyPlaces.slice(0, 3).map((place, index) => (
+                      <View key={`place-${index}-${place.title}-${place.distance}`} style={styles.placeCard}>
+                        <Text style={styles.placeIcon}>{place.icon}</Text>
+                        <Text style={styles.placeTitle}>{place.title}</Text>
+                        <Text style={styles.placeDistance}>{place.distance.toFixed(0)}m</Text>
+                      </View>
+                    ))}
+                  </View>
+                </ScrollView>
+              </View>
+            )}
 
-        {/* Get Location Button */}
-        <TouchableOpacity 
-          style={[styles.actionButton, styles.tertiaryButton]} 
-          onPress={getCurrentLocation}
-        >
-          <Ionicons name="location" size={24} color="#28a745" />
-          <Text style={[styles.actionButtonText, styles.tertiaryButtonText]}>Get Current Location</Text>
-        </TouchableOpacity>
+            {/* Weather Safety */}
+            {weatherConditions && (
+              <View style={styles.weatherSafety}>
+                <Text style={styles.weatherTitle}>🌤️ Weather Safety</Text>
+                <View style={styles.weatherCard}>
+                  <Text style={styles.weatherMain}>{weatherConditions.weatherDescription}</Text>
+                  <Text style={styles.weatherDetail}>
+                    {weatherConditions.temperature}°C • {weatherConditions.humidity}% humidity
+                  </Text>
+                  <Text style={styles.weatherDetail}>
+                    Safety Level: <Text style={[styles.safetyLevel, styles[`safety${weatherConditions.safetyLevel}`]]}>
+                      {weatherConditions.safetyLevel}
+                    </Text>
+                  </Text>
+                </View>
+              </View>
+            )}
+          </View>
+        )}
 
         {/* Data Status */}
         <View style={styles.dataStatus}>
@@ -1688,7 +2088,7 @@ export default function App() {
             <View style={styles.heatmapGrid}>
               {heatmapData.map((crime, index) => (
                 <TouchableOpacity
-                  key={index}
+                  key={`heatmap-${index}-${crime.latitude}-${crime.longitude}-${crime.crime_type}`}
                   style={[
                     styles.heatmapPoint,
                     crime.weight === 3 ? styles.highSeverity : 
@@ -1787,20 +2187,14 @@ export default function App() {
         <Ionicons name="map-outline" size={24} color={activeTab === 'heatmap' ? '#667eea' : '#666'} />
         <Text style={[styles.tabText, activeTab === 'heatmap' && styles.activeTabText]}>Heatmap</Text>
       </TouchableOpacity>
-      
-      <TouchableOpacity
-        style={[styles.tab, activeTab === 'here' && styles.activeTab]}
-        onPress={() => setActiveTab('here')}
-      >
-        <Ionicons name="location-outline" size={24} color={activeTab === 'here' ? '#667eea' : '#666'} />
-        <Text style={[styles.tabText, activeTab === 'here' && styles.activeTabText]}>HERE APIs</Text>
-      </TouchableOpacity>
     </View>
   );
 
   if (!isLoggedIn) {
     return <LoginScreen />;
   }
+  console.log('✅ LIVE LOCATION: Sharing status checked successfully', liveSharingSession);
+
 
   return (
     <View style={styles.container}>
@@ -1808,7 +2202,6 @@ export default function App() {
       {activeTab === 'geofencing' && <GeofencingScreen />}
       {activeTab === 'crime' && <CrimeReportingScreen />}
       {activeTab === 'heatmap' && <HeatmapScreen />}
-      {activeTab === 'here' && <HereApiScreen />}
       <TabBar />
       
       {/* Geofence Creation Modal */}
@@ -1887,6 +2280,36 @@ export default function App() {
                 placeholderTextColor="#999"
                 keyboardType="numeric"
               />
+
+              {/* HERE-Powered Location Info */}
+              {location && (
+                <View style={styles.locationSection}>
+                  <Text style={styles.modalLabel}>📍 Current Location</Text>
+                  <View style={styles.locationCard}>
+                    <Text style={styles.locationText}>
+                      Lat: {location.latitude.toFixed(6)}
+                    </Text>
+                    <Text style={styles.locationText}>
+                      Lng: {location.longitude.toFixed(6)}
+                    </Text>
+                    {hereAddress && (
+                      <Text style={styles.addressText}>
+                        {hereAddress.formattedAddress}
+                      </Text>
+                    )}
+                    <TouchableOpacity 
+                      style={styles.addressButton}
+                      onPress={() => getHereAddress(location.latitude, location.longitude)}
+                      disabled={hereLoading}
+                    >
+                      <Ionicons name="location" size={16} color="#667eea" />
+                      <Text style={styles.addressButtonText}>
+                        {hereAddress ? 'Update Address' : 'Get Address'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
               
               {location && (
                 <View style={styles.locationInfo}>
@@ -2286,6 +2709,116 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#666',
     fontWeight: '500',
+  },
+  expoGoNote: {
+    fontSize: 10,
+    color: '#999',
+    fontStyle: 'italic',
+    marginTop: 4,
+    textAlign: 'center',
+  },
+  autoSOSToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: '#f8f9fa',
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: '#e9ecef',
+  },
+  autoSOSText: {
+    fontSize: 12,
+    fontWeight: '500',
+    marginLeft: 4,
+  },
+  liveSharingStatus: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: '#f8f9fa',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#e9ecef',
+    minHeight: 40,
+  },
+  liveSharingText: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 6,
+    textAlign: 'center',
+  },
+  liveSharingExpiry: {
+    fontSize: 10,
+    color: '#999',
+    marginLeft: 8,
+    fontStyle: 'italic',
+    textAlign: 'center',
+  },
+  liveSharingControls: {
+    backgroundColor: '#fff',
+    margin: 16,
+    borderRadius: 12,
+    padding: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 6,
+    elevation: 4,
+    borderWidth: 1,
+    borderColor: '#f0f0f0',
+  },
+  liveSharingButtons: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    marginTop: 16,
+    marginBottom: 8,
+  },
+  liveSharingButton: {
+    backgroundColor: '#e74c3c',
+    borderRadius: 25,
+    paddingVertical: 12,
+    paddingHorizontal: 24,
+    minWidth: 160,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stopLiveSharingButton: {
+    backgroundColor: '#95a5a6',
+    borderRadius: 25,
+    paddingVertical: 12,
+    paddingHorizontal: 24,
+    minWidth: 160,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  liveSharingInfo: {
+    marginTop: 16,
+    padding: 12,
+    backgroundColor: '#f8f9fa',
+    borderRadius: 10,
+    borderLeftWidth: 4,
+    borderLeftColor: '#e74c3c',
+    borderWidth: 1,
+    borderColor: '#e9ecef',
+  },
+  liveSharingInfoText: {
+    fontSize: 11,
+    color: '#666',
+    marginBottom: 6,
+    lineHeight: 16,
+  },
+  sectionSubtitle: {
+    fontSize: 14,
+    color: '#7f8c8d',
+    marginBottom: 16,
+    textAlign: 'center',
+    lineHeight: 20,
   },
   heatmapContainer: {
     backgroundColor: '#fff',
@@ -3062,5 +3595,232 @@ const styles = StyleSheet.create({
     width: '100%',
     height: 200,
     borderRadius: 8,
+  },
+  
+  // HERE-Powered Integration Styles
+  safetyOverview: {
+    backgroundColor: '#f8f9fa',
+    padding: 16,
+    borderRadius: 12,
+    margin: 16,
+  },
+  quickActions: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  quickActionButton: {
+    flex: 1,
+    padding: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginHorizontal: 4,
+    flexDirection: 'row',
+    justifyContent: 'center',
+  },
+  quickActionText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 4,
+  },
+  locationInfo: {
+    backgroundColor: '#e8f4f8',
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 16,
+    borderLeftWidth: 4,
+    borderLeftColor: '#3498db',
+  },
+  locationTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#2c3e50',
+    marginBottom: 8,
+  },
+  locationAddress: {
+    fontSize: 14,
+    color: '#333',
+    marginBottom: 4,
+  },
+  locationCity: {
+    fontSize: 12,
+    color: '#666',
+  },
+  nearbyPlaces: {
+    marginBottom: 16,
+  },
+  nearbyTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 12,
+  },
+  weatherSafety: {
+    marginBottom: 16,
+  },
+  weatherTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 12,
+  },
+  addressInfo: {
+    backgroundColor: '#f0f8ff',
+    padding: 8,
+    borderRadius: 6,
+    marginTop: 8,
+  },
+  addressTitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#2c3e50',
+    marginBottom: 4,
+  },
+  addressText: {
+    fontSize: 14,
+    color: '#333',
+    marginBottom: 2,
+  },
+  addressCity: {
+    fontSize: 12,
+    color: '#666',
+  },
+  addressButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#f8f9fa',
+    padding: 8,
+    borderRadius: 6,
+    marginTop: 8,
+    borderWidth: 1,
+    borderColor: '#667eea',
+  },
+  addressButtonText: {
+    color: '#667eea',
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 4,
+  },
+  locationSection: {
+    marginTop: 16,
+  },
+  locationCard: {
+    backgroundColor: '#f8f9fa',
+    padding: 12,
+    borderRadius: 8,
+    borderLeftWidth: 4,
+    borderLeftColor: '#3498db',
+  },
+  locationText: {
+    fontSize: 12,
+    color: '#666',
+    marginBottom: 2,
+  },
+  safetyResources: {
+    marginBottom: 16,
+  },
+  weatherContext: {
+    marginBottom: 16,
+  },
+  safetyFeatures: {
+    backgroundColor: '#f8f9fa',
+    padding: 16,
+    borderRadius: 12,
+    margin: 16,
+  },
+  featureButtons: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  featureButton: {
+    flex: 1,
+    padding: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginHorizontal: 4,
+    flexDirection: 'row',
+    justifyContent: 'center',
+  },
+  featureButtonText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 4,
+  },
+  
+  // Location Search Styles
+  searchContainer: {
+    backgroundColor: '#f8f9fa',
+    padding: 16,
+    borderRadius: 12,
+    margin: 16,
+  },
+  searchTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 12,
+  },
+  searchInputContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: '#ddd',
+  },
+  searchIcon: {
+    marginRight: 8,
+  },
+  searchInput: {
+    flex: 1,
+    paddingVertical: 12,
+    fontSize: 16,
+    color: '#333',
+  },
+  searchingText: {
+    fontSize: 12,
+    color: '#666',
+    fontStyle: 'italic',
+  },
+  searchResults: {
+    marginTop: 8,
+    backgroundColor: '#fff',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#ddd',
+    maxHeight: 200,
+  },
+  searchResultItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f0f0f0',
+  },
+  searchResultText: {
+    flex: 1,
+    fontSize: 14,
+    color: '#333',
+    marginLeft: 8,
+  },
+  clearLocationButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#fff5f5',
+    padding: 8,
+    borderRadius: 6,
+    marginTop: 8,
+    borderWidth: 1,
+    borderColor: '#e74c3c',
+  },
+  clearLocationText: {
+    color: '#e74c3c',
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 4,
   },
 });

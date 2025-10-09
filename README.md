@@ -236,16 +236,64 @@ HEREhackathon/
 - **Location**: GPS tracking and geofencing
 
 ### **Environment Variables:**
-```bash
-# Twilio Configuration
-TWILIO_ACCOUNT_SID=your_account_sid
-TWILIO_AUTH_TOKEN=your_auth_token
-TWILIO_PHONE_NUMBER=+1234567890
 
+Create a `.env` file in the project root (copy from `env.example`):
+
+```bash
+# Copy the example file
+cp env.example .env
+
+# Edit with your credentials
+nano .env
+```
+
+Add your credentials:
+
+```bash
 # Server Configuration
 PORT=5000
 NODE_ENV=development
+
+# Twilio SMS Configuration (for emergency notifications)
+# Get your credentials from: https://www.twilio.com/console
+TWILIO_ACCOUNT_SID=your_twilio_account_sid_here
+TWILIO_AUTH_TOKEN=your_twilio_auth_token_here
+TWILIO_PHONE_NUMBER=your_twilio_phone_number_here
+
+# HERE API Configuration
+# Get your API key from: https://platform.here.com/admin/apps
+# Documentation: https://www.here.com/docs/bundle/identity-and-access-management-developer-guide/page/topics/plat-using-apikeys.html
+HERE_API_KEY=your_here_api_key_here
+
+# Database Configuration
+DB_PATH=./women_safety.db
 ```
+
+### **HERE API Setup:**
+
+Following [HERE's official documentation](https://www.here.com/docs/bundle/identity-and-access-management-developer-guide/page/topics/plat-using-apikeys.html):
+
+1. **Create HERE Account**
+   - Visit [HERE Platform](https://platform.here.com/)
+   - Sign up for a free account (250,000 free transactions/month)
+
+2. **Generate API Key**
+   - Go to [HERE Platform Admin](https://platform.here.com/admin/apps)
+   - Click "Create App" or select existing app
+   - Navigate to "Credentials" → "Create API Key"
+   - Enable required services:
+     - ✅ Geocoding & Search API
+     - ✅ Routing API
+     - ✅ Traffic API
+     - ✅ Weather API
+     - ✅ Map Tile API
+
+3. **Add to Environment**
+   - Copy your API key
+   - Add to `.env` file: `HERE_API_KEY=your_key_here`
+   - **Never commit API keys to Git!**
+
+For detailed HERE API integration, see [HERE_API_INTEGRATION.md](./HERE_API_INTEGRATION.md)
 
 ---
 

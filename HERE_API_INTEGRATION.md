@@ -7,17 +7,67 @@ SafeHER now integrates **8 comprehensive HERE APIs** to provide professional-gra
 ## 🔑 API Key Setup
 
 ### 1. Get HERE API Key
-1. Visit [HERE Developer Portal](https://developer.here.com/)
-2. Create a free account
-3. Create a new project
-4. Generate an API key
-5. Copy the API key
+
+Following [HERE's official API Key documentation](https://www.here.com/docs/bundle/identity-and-access-management-developer-guide/page/topics/plat-using-apikeys.html):
+
+1. **Create HERE Account**
+   - Visit [HERE Platform](https://platform.here.com/)
+   - Sign up for a free account (includes 250,000 free transactions/month)
+
+2. **Generate API Key**
+   - Go to [HERE Platform Admin](https://platform.here.com/admin/apps)
+   - Click "Create App" or select an existing app
+   - Navigate to "Credentials" section
+   - Click "Create API Key"
+   - Give your key a descriptive name (e.g., "SafeHER-Production")
+   
+3. **Configure API Key Permissions**
+   - Enable the following services for your API key:
+     - ✅ Geocoding & Search API
+     - ✅ Routing API
+     - ✅ Traffic API
+     - ✅ Weather API
+     - ✅ Map Tile API
+     - ✅ Fleet Telematics API
+   
+4. **Secure Your API Key**
+   - **IMPORTANT**: Never commit API keys to version control
+   - Store in environment variables only
+   - Use different keys for development and production
+   - Implement API key restrictions (domain/IP whitelisting) in production
 
 ### 2. Environment Configuration
-Add to your `.env` file:
+
+Create a `.env` file in the project root (copy from `env.example`):
+
+```bash
+# Copy the example file
+cp env.example .env
+
+# Edit with your credentials
+nano .env
 ```
-HERE_API_KEY=your_here_api_key_here
+
+Add your HERE API key:
+```env
+# HERE API Configuration
+# Get your API key from: https://platform.here.com/admin/apps
+# Documentation: https://www.here.com/docs/bundle/identity-and-access-management-developer-guide/page/topics/plat-using-apikeys.html
+HERE_API_KEY=your_actual_here_api_key_here
 ```
+
+### 3. API Key Best Practices
+
+According to [HERE's security guidelines](https://www.here.com/docs/bundle/identity-and-access-management-developer-guide/page/topics/plat-using-apikeys.html):
+
+- ✅ **Use environment variables** for API keys (never hardcode)
+- ✅ **Rotate keys regularly** for production environments
+- ✅ **Monitor usage** via HERE Platform dashboard
+- ✅ **Set up alerts** for unusual API usage patterns
+- ✅ **Implement rate limiting** on your backend
+- ✅ **Use HTTPS only** for all API requests
+- ❌ **Never expose keys** in client-side code (use backend proxy)
+- ❌ **Never commit keys** to Git repositories
 
 ## 🚀 Integrated HERE APIs
 
@@ -303,10 +353,49 @@ The system calculates a comprehensive safety score (0-100) based on:
 - **Scalable Architecture**: Professional-grade infrastructure
 - **Rich Documentation**: Complete API documentation
 
+## 🔒 Security Best Practices
+
+Following [HERE's security guidelines](https://www.here.com/docs/bundle/identity-and-access-management-developer-guide/page/topics/plat-using-apikeys.html):
+
+### ✅ **DO:**
+1. **Use Backend Proxy**: All HERE API calls go through the backend server (never from client)
+2. **Environment Variables**: Store API keys in `.env` file (never hardcode)
+3. **HTTPS Only**: All API requests use secure HTTPS connections
+4. **Rate Limiting**: Implement request throttling to prevent abuse
+5. **Monitor Usage**: Check HERE Platform dashboard regularly
+6. **Rotate Keys**: Change API keys periodically for production
+7. **Error Handling**: Graceful fallbacks when API calls fail
+8. **Timeout Settings**: 10-second timeout on all API requests
+
+### ❌ **DON'T:**
+1. **Never commit** API keys to Git repositories
+2. **Never expose** keys in client-side JavaScript
+3. **Never share** production keys publicly
+4. **Never use** same key for dev and production
+5. **Never ignore** rate limit warnings
+
+### 🔐 **Current Implementation:**
+```javascript
+// ✅ GOOD: Backend proxy with environment variables
+const HERE_API_KEY = process.env.HERE_API_KEY;
+
+// ✅ GOOD: Timeout and error handling
+const response = await axios.get(url, {
+  timeout: 10000,
+  headers: {
+    'User-Agent': 'SafeHER/1.0',
+    'Accept': 'application/json'
+  }
+});
+
+// ❌ BAD: Never do this!
+// const HERE_API_KEY = 'hardcoded-key-here';
+```
+
 ## 🔧 Troubleshooting
 
 ### Common Issues
-- **API Key Invalid**: Verify your HERE API key is correct
+- **API Key Invalid**: Verify your HERE API key is correct in `.env` file
 - **Rate Limits**: HERE free tier has usage limits
 - **CORS Issues**: Ensure proper CORS configuration
 - **Network Errors**: Check internet connectivity
