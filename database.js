@@ -94,8 +94,20 @@ class Database {
         latitude REAL NOT NULL,
         longitude REAL NOT NULL,
         radius INTEGER NOT NULL,
+        type TEXT DEFAULT 'safe',
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+      )`,
+      
+      `CREATE TABLE IF NOT EXISTS geofence_states (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        geofence_id INTEGER NOT NULL,
+        is_inside BOOLEAN DEFAULT FALSE,
+        last_updated DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+        FOREIGN KEY (geofence_id) REFERENCES geofences (id) ON DELETE CASCADE,
+        UNIQUE(user_id, geofence_id)
       )`,
 
       // Danger zones table
@@ -259,14 +271,56 @@ class Database {
 
   // Geofence operations
   async addGeofence(userId, geofence) {
-    const sql = `INSERT INTO geofences (user_id, name, latitude, longitude, radius) VALUES (?, ?, ?, ?, ?)`;
-    const result = await this.run(sql, [userId, geofence.name, geofence.latitude, geofence.longitude, geofence.radius]);
+    const sql = `INSERT INTO geofences (user_id, name, latitude, longitude, radius, type) VALUES (?, ?, ?, ?, ?, ?)`;
+    const result = await this.run(sql, [userId, geofence.name, geofence.latitude, geofence.longitude, geofence.radius, geofence.type || 'safe']);
     console.log(`📍 Geofence added to database: ${geofence.name}`);
     return { ...geofence, id: result.id };
   }
 
   async getGeofences(userId) {
     const sql = `SELECT * FROM geofences WHERE user_id = ? ORDER BY created_at DESC`;
+    return await this.all(sql, [userId]);
+  }
+
+  async updateGeofenceState(userId, geofenceId, isInside) {
+    console.log(`💾 DATABASE: Updating geofence state`);
+    console.log(`💾 User ID: ${userId}`);
+    console.log(`💾 Geofence ID: ${geofenceId}`);
+    console.log(`💾 Is Inside: ${isInside}`);
+    console.log(`💾 Timestamp: ${new Date().toISOString()}`);
+    
+    const sql = `
+      INSERT OR REPLACE INTO geofence_states (user_id, geofence_id, is_inside, last_updated)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    `;
+    await this.run(sql, [userId, geofenceId, isInside]);
+    console.log(`💾 Geofence state updated successfully`);
+  }
+
+  async getGeofenceState(userId, geofenceId) {
+    console.log(`🔍 DATABASE: Getting geofence state`);
+    console.log(`🔍 User ID: ${userId}`);
+    console.log(`🔍 Geofence ID: ${geofenceId}`);
+    
+    const sql = `SELECT * FROM geofence_states WHERE user_id = ? AND geofence_id = ?`;
+    const result = await this.get(sql, [userId, geofenceId]);
+    
+    if (result) {
+      console.log(`🔍 Found state: is_inside=${result.is_inside}, last_updated=${result.last_updated}`);
+    } else {
+      console.log(`🔍 No previous state found (first time checking this geofence)`);
+    }
+    
+    return result;
+  }
+
+  async getAllGeofenceStates(userId) {
+    const sql = `
+      SELECT gs.*, g.name as geofence_name, g.type as geofence_type
+      FROM geofence_states gs
+      JOIN geofences g ON gs.geofence_id = g.id
+      WHERE gs.user_id = ?
+    `;
     return await this.all(sql, [userId]);
   }
 
