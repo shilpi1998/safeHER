@@ -5,6 +5,87 @@ import './App.css';
 
 const API_BASE_URL = 'http://localhost:5000/api';
 
+// Login Screen Component
+function LoginScreen({ onLogin }) {
+  const [phone, setPhone] = useState('');
+  const [name, setName] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!phone.trim()) {
+      window.alert('Please enter your mobile number');
+      return;
+    }
+    
+    setIsLoading(true);
+    await onLogin(phone.trim(), name.trim() || undefined);
+    setIsLoading(false);
+  };
+
+  return (
+    <div className="login-container">
+      <div className="login-card">
+        <div className="login-header">
+          <h1>🛡️ SafeHER</h1>
+          <p className="login-subtitle">Your Safety, Our Priority</p>
+        </div>
+        
+        <form onSubmit={handleSubmit} className="login-form">
+          <div className="form-group">
+            <label htmlFor="phone">Mobile Number *</label>
+            <input
+              type="tel"
+              id="phone"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="+1234567890"
+              required
+              className="form-input"
+            />
+          </div>
+          
+          <div className="form-group">
+            <label htmlFor="name">Your Name (Optional)</label>
+            <input
+              type="text"
+              id="name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Enter your name"
+              className="form-input"
+            />
+          </div>
+          
+          <button 
+            type="submit" 
+            className="btn btn-primary login-btn"
+            disabled={isLoading}
+          >
+            {isLoading ? 'Logging in...' : '📱 Login with Mobile'}
+          </button>
+        </form>
+        
+        <div className="login-features">
+          <h3>Features:</h3>
+          <ul>
+            <li>📍 Real-time location sharing</li>
+            <li>🚨 Emergency SOS alerts</li>
+            <li>🗺️ Crime heatmap visualization</li>
+            <li>🚧 Geofencing for safe zones</li>
+            <li>📱 Mobile app synchronization</li>
+          </ul>
+        </div>
+        
+        <div className="demo-note">
+          <p>💡 <strong>Demo Mode:</strong> Use any mobile number to login</p>
+          <p>🔒 Your data is stored securely and locally</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   const [user, setUser] = useState(null);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
@@ -29,7 +110,16 @@ function App() {
   // Live Location Sharing States
   const [isLiveSharing, setIsLiveSharing] = useState(false);
   const [liveSharingSession, setLiveSharingSession] = useState(null);
-  const [liveSharingDuration, setLiveSharingDuration] = useState(3600000); // 1 hour default
+  const [liveSharingDuration, setLiveSharingDuration] = useState(3600000); // 1 hour default (how long sharing lasts)
+  
+  // Emergency Contacts States
+  const [emergencyContacts, setEmergencyContacts] = useState([]);
+  const [showAddContactModal, setShowAddContactModal] = useState(false);
+  const [newContact, setNewContact] = useState({
+    name: '',
+    phone: '',
+    relationship: ''
+  });
 
   useEffect(() => {
     // Initialize socket connection
@@ -50,21 +140,50 @@ function App() {
   }, [user]);
 
   useEffect(() => {
-    // Check if user is logged in (demo mode)
-    const demoUser = {
-      id: 'demo-user-1',
-      name: 'Demo User',
-      email: 'demo@example.com',
-      phone: '+1234567890'
-    };
-    setUser(demoUser);
-    setIsLoggedIn(true);
-    
-    // Check live sharing status after user is set
-    setTimeout(() => {
-      checkLiveSharingStatus();
-    }, 1000);
+    // Check if user is logged in from localStorage
+    const savedUser = localStorage.getItem('user');
+    if (savedUser) {
+      const userData = JSON.parse(savedUser);
+      setUser(userData);
+      setIsLoggedIn(true);
+      
+      // Check live sharing status and load emergency contacts after user is set
+      setTimeout(() => {
+        checkLiveSharingStatus();
+        loadEmergencyContacts();
+      }, 1000);
+    }
   }, []);
+
+  // Mobile Login Function
+  const handleMobileLogin = async (phone, name) => {
+    try {
+      console.log(`📱 Attempting mobile login for phone: ${phone}`);
+      
+      const response = await axios.post(`${API_BASE_URL}/auth/mobile-login`, {
+        phone: phone,
+        name: name || undefined
+      });
+      
+      const userData = response.data.user;
+      setUser(userData);
+      setIsLoggedIn(true);
+      
+      // Save user to localStorage
+      localStorage.setItem('user', JSON.stringify(userData));
+      
+      // Check live sharing status and load emergency contacts after user is set
+      setTimeout(() => {
+        checkLiveSharingStatus();
+        loadEmergencyContacts();
+      }, 1000);
+      
+      window.alert(`Welcome ${userData.name}!`);
+    } catch (error) {
+      console.error('Mobile login error:', error);
+      window.alert('Failed to login. Please try again.');
+    }
+  };
 
   const getCurrentLocation = () => {
     if (!navigator.geolocation) {
@@ -99,8 +218,42 @@ function App() {
       });
 
       setNearbyDangerZones(response.data.nearbyDangerZones);
+      
+      // Update live location sharing if active
+      if (isLiveSharing) {
+        updateLiveLocation(location);
+      }
     } catch (error) {
       console.error('Error updating location:', error);
+    }
+  };
+
+  const updateLiveLocation = async (location) => {
+    console.log('📍 LIVE LOCATION: updateLiveLocation called');
+    console.log('📍 LIVE LOCATION: isLiveSharing:', isLiveSharing);
+    console.log('📍 LIVE LOCATION: liveSharingSession:', !!liveSharingSession);
+    console.log('📍 LIVE LOCATION: session ID:', liveSharingSession?.id);
+    console.log('📍 LIVE LOCATION: location:', location.latitude, location.longitude);
+    
+    if (!isLiveSharing || !liveSharingSession) {
+      console.log('⚠️ LIVE LOCATION: Skipping update - isLiveSharing:', isLiveSharing, 'session:', !!liveSharingSession);
+      return;
+    }
+    
+    try {
+      console.log('📍 LIVE LOCATION: Updating location for session', liveSharingSession.id);
+      
+      const response = await axios.post(`${API_BASE_URL}/live-location/update`, {
+        userId: user.id,
+        latitude: location.latitude,
+        longitude: location.longitude,
+        address: location.address || 'Current Location'
+      });
+      
+      console.log('✅ LIVE LOCATION: Location updated successfully:', response.data);
+    } catch (error) {
+      console.error('❌ LIVE LOCATION: Error updating location:', error);
+      console.error('❌ LIVE LOCATION: Error response:', error.response?.data);
     }
   };
 
@@ -382,6 +535,14 @@ function App() {
     try {
       console.log('📍 LIVE LOCATION: Starting live sharing for user', user.id);
       
+      // Auto-enable location tracking if not already enabled
+      if (!isTracking) {
+        console.log('📍 LIVE LOCATION: Auto-enabling location tracking for live sharing');
+        startTracking();
+        // Wait a moment for location tracking to start
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      
       const response = await axios.post(`${API_BASE_URL}/live-location/start`, {
         userId: user.id,
         duration: liveSharingDuration
@@ -390,6 +551,32 @@ function App() {
       if (response.data.success) {
         setIsLiveSharing(true);
         setLiveSharingSession(response.data.session);
+        
+        // Immediately update location after starting session
+        if (currentLocation) {
+          console.log('📍 LIVE LOCATION: Immediately updating location after starting session');
+          console.log('📍 LIVE LOCATION: Session ID:', response.data.session.id);
+          console.log('📍 LIVE LOCATION: Current location:', currentLocation.latitude, currentLocation.longitude);
+          
+          // Wait a moment for session to be fully stored
+          await new Promise(resolve => setTimeout(resolve, 500));
+          
+          // Call updateLiveLocation directly
+          try {
+            const updateResponse = await axios.post(`${API_BASE_URL}/live-location/update`, {
+              userId: user.id,
+              latitude: currentLocation.latitude,
+              longitude: currentLocation.longitude,
+              address: currentLocation.address || 'Current Location'
+            });
+            console.log('✅ LIVE LOCATION: Immediate location update successful:', updateResponse.data);
+          } catch (error) {
+            console.error('❌ LIVE LOCATION: Error in immediate location update:', error);
+            console.error('❌ LIVE LOCATION: Error response:', error.response?.data);
+          }
+        } else {
+          console.log('⚠️ LIVE LOCATION: No current location available for immediate update');
+        }
         
         window.alert(
           `Live Location Sharing Started!\n\nYour location is now being shared with ${response.data.emergencyContacts} emergency contacts.\n\nSession expires: ${new Date(response.data.session.endTime).toLocaleString()}`
@@ -424,6 +611,22 @@ function App() {
       window.alert('Failed to stop live location sharing');
     }
   };
+
+  const handleLogout = () => {
+    localStorage.removeItem('user');
+    setUser(null);
+    setIsLoggedIn(false);
+    setIsLiveSharing(false);
+    setLiveSharingSession(null);
+    setCurrentLocation(null);
+    setIsTracking(false);
+    setNearbyDangerZones([]);
+    setEmergencyAlerts([]);
+    setGeofences([]);
+    setCrimeReports([]);
+    setHeatmapData([]);
+    setActiveTab('dashboard');
+  };
   
   const checkLiveSharingStatus = async () => {
     try {
@@ -443,27 +646,122 @@ function App() {
 
   console.log('✅ LIVE LOCATION: Sharing status checked successfully', liveSharingSession);
 
+  // Emergency Contacts Functions
+  const loadEmergencyContacts = async () => {
+    try {
+      const response = await axios.get(`${API_BASE_URL}/user/${user.id}/emergency-contacts`);
+      if (response.data.success) {
+        setEmergencyContacts(response.data.contacts);
+        console.log('✅ Emergency contacts loaded:', response.data.contacts);
+      }
+    } catch (error) {
+      console.error('❌ Error loading emergency contacts:', error);
+    }
+  };
+
+  const addEmergencyContact = async () => {
+    try {
+      console.log('🔄 Adding emergency contact:', {
+        userId: user?.id,
+        userName: user?.name,
+        name: newContact.name,
+        phone: newContact.phone,
+        relationship: newContact.relationship
+      });
+      
+      if (!user?.id) {
+        console.error('❌ No user ID available');
+        window.alert('Please log in first');
+        return;
+      }
+      
+      const response = await axios.post(`${API_BASE_URL}/emergency-contacts`, {
+        userId: user.id,
+        name: newContact.name,
+        phone: newContact.phone,
+        relationship: newContact.relationship
+      });
+      
+      console.log('📱 Emergency contact response:', response.data);
+      
+      if (response.data.success) {
+        setEmergencyContacts(prev => [...prev, response.data.contact]);
+        setNewContact({ name: '', phone: '', relationship: '' });
+        setShowAddContactModal(false);
+        console.log('✅ Emergency contact added:', response.data.contact);
+        window.alert('Emergency contact added successfully!');
+      } else {
+        console.error('❌ API returned success: false');
+        window.alert('Failed to add emergency contact: ' + (response.data.error || 'Unknown error'));
+      }
+    } catch (error) {
+      console.error('❌ Error adding emergency contact:', error);
+      console.error('❌ Error response:', error.response?.data);
+      console.error('❌ Error status:', error.response?.status);
+      window.alert('Failed to add emergency contact: ' + (error.response?.data?.error || error.message));
+    }
+  };
+
+  const deleteEmergencyContact = async (contactId) => {
+    if (!window.confirm('Are you sure you want to delete this emergency contact?')) {
+      return;
+    }
+    
+    try {
+      const response = await axios.delete(`${API_BASE_URL}/emergency-contacts/${contactId}`);
+      if (response.data.success) {
+        setEmergencyContacts(prev => prev.filter(contact => contact.id !== contactId));
+        console.log('✅ Emergency contact deleted:', contactId);
+        window.alert('Emergency contact deleted successfully!');
+      }
+    } catch (error) {
+      console.error('❌ Error deleting emergency contact:', error);
+      window.alert('Failed to delete emergency contact');
+    }
+  };
+
   const DashboardTab = () => (
     <div className="dashboard">
-      <div className="status-cards">
+      <div className="status-grid">
         <div className="status-card">
-          <h3>Location Status</h3>
-          <p>{currentLocation ? '📍 Located' : '❌ No Location'}</p>
+          <h3>👤 User Profile</h3>
+          <p><strong>Name:</strong> {user.name}</p>
+          <p><strong>Phone:</strong> {user.phone}</p>
+          <p><strong>Email:</strong> {user.email}</p>
+          <p style={{fontSize: '12px', color: '#7f8c8d'}}>
+            User ID: {user.id}
+          </p>
+        </div>
+        
+        <div className="status-card">
+          <h3>📍 Location Status</h3>
+          <p>{currentLocation ? 'Located' : 'No Location'}</p>
           <p>{isTracking ? '🟢 Tracking Active' : '🔴 Tracking Off'}</p>
+          {currentLocation && (
+            <p style={{fontSize: '12px', color: '#7f8c8d'}}>
+              {currentLocation.latitude.toFixed(6)}, {currentLocation.longitude.toFixed(6)}
+            </p>
+          )}
         </div>
         
         <div className="status-card">
-          <h3>Safety Status</h3>
+          <h3>🛡️ Safety Status</h3>
           <p>{nearbyDangerZones.length > 0 ? '⚠️ Danger Nearby' : '✅ Safe Area'}</p>
-          <p>Emergency Contacts: 3</p>
+          <p>Emergency Contacts: {emergencyContacts.length}</p>
+          <p style={{fontSize: '12px', color: '#7f8c8d'}}>
+            {nearbyDangerZones.length} danger zones detected
+          </p>
         </div>
         
         <div className="status-card">
-          <h3>Live Location Sharing</h3>
+          <h3>📱 Live Location Sharing</h3>
           <p>{isLiveSharing ? '📍 Sharing Active' : '🔴 Sharing Off'}</p>
           {isLiveSharing && liveSharingSession && (
             <p>Expires: {new Date(liveSharingSession.endTime).toLocaleTimeString()}</p>
           )}
+          <p style={{fontSize: '12px', color: '#7f8c8d'}}>
+            Duration: {liveSharingDuration / 60000}m
+          </p>
         </div>
       </div>
 
@@ -472,25 +770,52 @@ function App() {
           className={`btn ${isTracking ? 'btn-danger' : 'btn-success'}`}
           onClick={isTracking ? stopTracking : startTracking}
         >
-          {isTracking ? '🛑 Stop Tracking' : '📍 Start Tracking'}
-        </button>
-        
-        <button className="btn btn-primary" onClick={getCurrentLocation}>
-          📍 Get Location
-        </button>
-        
-        <button className="btn btn-warning" onClick={createGeofence}>
-          🚧 Create Geofence
+          {isTracking ? '🛑 Stop Location Monitoring' : '📍 Start Location Monitoring'}
         </button>
         
         <button className="btn btn-danger sos-btn" onClick={triggerSOS}>
-          🆘 SOS ALERT
+          🆘 SOS
         </button>
       </div>
       
       <div className="live-sharing-section">
         <h3>📍 Live Location Sharing</h3>
         <p>Share your real-time location with emergency contacts</p>
+        
+        {/* Duration Selection */}
+        <div className="interval-selection">
+          <label className="interval-label">Sharing Duration:</label>
+          <div className="interval-buttons">
+            <button 
+              className={`interval-btn ${liveSharingDuration === 900000 ? 'active' : ''}`}
+              onClick={() => setLiveSharingDuration(900000)}
+            >
+              15m
+            </button>
+            <button 
+              className={`interval-btn ${liveSharingDuration === 1800000 ? 'active' : ''}`}
+              onClick={() => setLiveSharingDuration(1800000)}
+            >
+              30m
+            </button>
+            <button 
+              className={`interval-btn ${liveSharingDuration === 3600000 ? 'active' : ''}`}
+              onClick={() => setLiveSharingDuration(3600000)}
+            >
+              1h
+            </button>
+            <button 
+              className={`interval-btn ${liveSharingDuration === 7200000 ? 'active' : ''}`}
+              onClick={() => setLiveSharingDuration(7200000)}
+            >
+              2h
+            </button>
+          </div>
+          <p className="interval-description">
+            How long to share your location (auto-stops after duration)
+          </p>
+        </div>
+        
         
         <div className="live-sharing-controls">
           {!isLiveSharing ? (
@@ -548,20 +873,66 @@ function App() {
 
   const GeofencingTab = () => (
     <div className="geofencing">
-      <h2>Geofencing</h2>
-      <button className="btn btn-primary" onClick={loadGeofences}>
-        Load My Geofences
-      </button>
+      <div className="geofencing-header">
+        <h2>SafeHER Geofencing</h2>
+      </div>
       
-      <div className="geofence-list">
-        {geofences.map(geofence => (
-          <div key={geofence.id} className="geofence-item">
-            <h3>{geofence.name}</h3>
-            <p>Type: {geofence.type}</p>
-            <p>Radius: {geofence.radius}m</p>
-            <p>Status: {geofence.isActive ? 'Active' : 'Inactive'}</p>
+      <div className="action-buttons">
+        <button 
+          className={`btn ${isTracking ? 'btn-warning' : 'btn-primary'}`} 
+          onClick={isTracking ? createGeofence : startTracking}
+        >
+          {isTracking ? '🚧 Create Geofence' : '📍 Enable Location Tracking'}
+        </button>
+        
+        <button className="btn btn-secondary" onClick={loadGeofences}>
+          🔄 Refresh List
+        </button>
+      </div>
+      
+      <div className="geofences-section">
+        <div className="section-header">
+          <h3>Your Geofences</h3>
+          <span className="geofence-count">
+            {geofences.length} geofence{geofences.length !== 1 ? 's' : ''}
+          </span>
+        </div>
+        
+        {geofences.length > 0 ? (
+          <div className="geofence-list">
+            {geofences.map(geofence => (
+              <div key={geofence.id} className="geofence-item">
+                <div className="geofence-header">
+                  <div className="geofence-icon">📍</div>
+                  <div className="geofence-info">
+                    <h4 className="geofence-name">{geofence.name}</h4>
+                    <p className="geofence-details">Radius: {geofence.radius}m</p>
+                    <p className="geofence-location">
+                      {geofence.latitude.toFixed(6)}, {geofence.longitude.toFixed(6)}
+                    </p>
+                    <p className="geofence-date">
+                      Created: {new Date(geofence.created_at).toLocaleDateString()}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
-        ))}
+        ) : (
+          <div className="empty-geofences">
+            <div className="empty-geofences-icon">🚧</div>
+            <h3 className="empty-geofences-title">No Geofences Yet</h3>
+            <p className="empty-geofences-text">
+              Create your first geofence to start monitoring safe zones
+            </p>
+            <button 
+              className="btn btn-primary"
+              onClick={isTracking ? createGeofence : startTracking}
+            >
+              {isTracking ? "Create Your First Geofence" : "Enable Location Tracking"}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -684,231 +1055,102 @@ function App() {
     </div>
   );
 
-  const HereApiTab = () => (
-    <div className="here-api">
-      <div className="here-header">
-        <h2>🗺️ HERE API Integration</h2>
-        <p>Professional location services powered by HERE APIs</p>
-        {hereLoading && <div className="loading">Loading HERE API data...</div>}
-      </div>
-
-      {/* Location Context */}
-      {currentLocation && (
-        <div className="location-context">
-          <h3>📍 Current Location</h3>
-          <p>Lat: {currentLocation.latitude.toFixed(6)}</p>
-          <p>Lng: {currentLocation.longitude.toFixed(6)}</p>
-          <button 
-            className="btn btn-primary" 
-            onClick={() => loadAllHereData(currentLocation.latitude, currentLocation.longitude)}
-            disabled={hereLoading}
-          >
-            🚀 Load All HERE Data
-          </button>
-        </div>
-      )}
-
-      {/* HERE API Controls */}
-      <div className="here-controls">
-        <h3>🔧 HERE API Controls</h3>
-        <div className="control-grid">
-          <button 
-            className="btn btn-secondary" 
-            onClick={() => currentLocation && getHereAddress(currentLocation.latitude, currentLocation.longitude)}
-            disabled={hereLoading || !currentLocation}
-          >
-            🏠 Get Address
-          </button>
-          <button 
-            className="btn btn-secondary" 
-            onClick={() => currentLocation && searchNearbyPlaces(currentLocation.latitude, currentLocation.longitude)}
-            disabled={hereLoading || !currentLocation}
-          >
-            🏥 Find Safety Places
-          </button>
-          <button 
-            className="btn btn-secondary" 
-            onClick={() => currentLocation && getTrafficConditions(currentLocation.latitude, currentLocation.longitude)}
-            disabled={hereLoading || !currentLocation}
-          >
-            🚦 Check Traffic
-          </button>
-          <button 
-            className="btn btn-secondary" 
-            onClick={() => currentLocation && getWeatherConditions(currentLocation.latitude, currentLocation.longitude)}
-            disabled={hereLoading || !currentLocation}
-          >
-            🌤️ Get Weather
-          </button>
-          <button 
-            className="btn btn-secondary" 
-            onClick={() => currentLocation && getMapImage(currentLocation.latitude, currentLocation.longitude)}
-            disabled={hereLoading || !currentLocation}
-          >
-            🗺️ Generate Map
-          </button>
-        </div>
-      </div>
-
-      {/* HERE API Results */}
-      <div className="here-results">
-        {/* Address Results */}
-        {hereAddress && (
-          <div className="result-section">
-            <h3>🏠 Address Information</h3>
-            <div className="address-card">
-              <p><strong>Formatted Address:</strong> {hereAddress.formattedAddress}</p>
-              {hereAddress.street && <p><strong>Street:</strong> {hereAddress.street}</p>}
-              {hereAddress.city && <p><strong>City:</strong> {hereAddress.city}</p>}
-              {hereAddress.state && <p><strong>State:</strong> {hereAddress.state}</p>}
-              {hereAddress.postalCode && <p><strong>Postal Code:</strong> {hereAddress.postalCode}</p>}
-            </div>
-          </div>
-        )}
-
-        {/* Nearby Places Results */}
-        {nearbyPlaces.length > 0 && (
-          <div className="result-section">
-            <h3>🏥 Nearby Safety Places ({nearbyPlaces.length})</h3>
-            <div className="places-grid">
-              {nearbyPlaces.map((place, index) => (
-                <div key={index} className="place-card">
-                  <div className="place-icon">{place.icon}</div>
-                  <div className="place-info">
-                    <h4>{place.title}</h4>
-                    <p>{place.address}</p>
-                    <p><strong>Distance:</strong> {place.distance.toFixed(0)}m</p>
-                    <p><strong>Category:</strong> {place.category}</p>
-                    {place.phone && <p><strong>Phone:</strong> {place.phone}</p>}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Traffic Conditions */}
-        {trafficConditions.length > 0 && (
-          <div className="result-section">
-            <h3>🚦 Traffic Conditions ({trafficConditions.length} incidents)</h3>
-            <div className="traffic-grid">
-              {trafficConditions.map((incident, index) => (
-                <div key={index} className="traffic-card">
-                  <div className="traffic-severity">{incident.severity}</div>
-                  <div className="traffic-info">
-                    <h4>{incident.type}</h4>
-                    <p>{incident.description}</p>
-                    <p><strong>Start:</strong> {new Date(incident.startTime).toLocaleString()}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Weather Conditions */}
-        {weatherConditions && (
-          <div className="result-section">
-            <h3>🌤️ Weather Conditions</h3>
-            <div className="weather-card">
-              <div className="weather-main">
-                <h4>{weatherConditions.weatherDescription}</h4>
-                <p><strong>Temperature:</strong> {weatherConditions.temperature}°C</p>
-                <p><strong>Humidity:</strong> {weatherConditions.humidity}%</p>
-                <p><strong>Wind Speed:</strong> {weatherConditions.windSpeed} km/h</p>
-                <p><strong>Visibility:</strong> {weatherConditions.visibility} m</p>
-                <p><strong>Safety Level:</strong> 
-                  <span className={`safety-level ${weatherConditions.safetyLevel}`}>
-                    {weatherConditions.safetyLevel}
-                  </span>
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Safe Route */}
-        {safeRoute && (
-          <div className="result-section">
-            <h3>🛣️ Safe Route Information</h3>
-            <div className="route-card">
-              <p><strong>Distance:</strong> {(safeRoute.distance / 1000).toFixed(2)} km</p>
-              <p><strong>Duration:</strong> {Math.round(safeRoute.duration / 60)} minutes</p>
-              <p><strong>Safety Score:</strong> 
-                <span className={`safety-score ${safeRoute.safetyScore > 80 ? 'high' : safeRoute.safetyScore > 60 ? 'medium' : 'low'}`}>
-                  {safeRoute.safetyScore}/100
-                </span>
-              </p>
-              <p><strong>Transport Mode:</strong> {safeRoute.transportMode}</p>
-            </div>
-          </div>
-        )}
-
-        {/* Map Image */}
-        {mapImage && (
-          <div className="result-section">
-            <h3>🗺️ Map Visualization</h3>
-            <div className="map-container">
-              <img src={mapImage} alt="HERE Map" className="here-map-image" />
-            </div>
-          </div>
-        )}
-
-        {/* No Data Message */}
-        {!hereAddress && nearbyPlaces.length === 0 && trafficConditions.length === 0 && !weatherConditions && !safeRoute && !mapImage && (
-          <div className="no-data">
-            <div className="no-data-icon">🗺️</div>
-            <h3>No HERE API Data</h3>
-            <p>Click "Load All HERE Data" to fetch comprehensive location information</p>
-            {!currentLocation && (
-              <p className="warning">⚠️ Enable location services first</p>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  // HERE API Tab removed - functionality integrated into other tabs
 
   const EmergencyTab = () => (
     <div className="emergency">
-      <h2>Emergency Alerts</h2>
-      
-      <div className="emergency-alerts">
-        {emergencyAlerts.map(alert => (
-          <div key={alert.id} className="alert-item">
-            <h3>🚨 {alert.type.toUpperCase()}</h3>
-            <p>Status: {alert.status}</p>
-            <p>Message: {alert.message}</p>
-            <p>Time: {new Date(alert.timestamp).toLocaleString()}</p>
-          </div>
-        ))}
+      <div className="emergency-header">
+        <h2>🚨 Emergency Contacts</h2>
+        <p>Manage your emergency contacts for SOS alerts and live location sharing</p>
       </div>
+      
+      <div className="emergency-controls">
+        <button 
+          className="btn btn-primary" 
+          onClick={() => setShowAddContactModal(true)}
+        >
+          ➕ Add Emergency Contact
+        </button>
+        
+        <button 
+          className="btn btn-secondary" 
+          onClick={loadEmergencyContacts}
+        >
+          🔄 Refresh Contacts
+        </button>
+      </div>
+      
+      <div className="emergency-contacts-section">
+        <div className="section-header">
+          <h3>Your Emergency Contacts</h3>
+          <span className="contact-count">
+            {emergencyContacts.length} contact{emergencyContacts.length !== 1 ? 's' : ''}
+          </span>
+        </div>
+        
+        {emergencyContacts.length > 0 ? (
+          <div className="contacts-list">
+            {emergencyContacts.map(contact => (
+              <div key={contact.id} className="contact-item">
+                <div className="contact-header">
+                  <div className="contact-icon">👤</div>
+                  <div className="contact-info">
+                    <h4 className="contact-name">{contact.name}</h4>
+                    <p className="contact-phone">{contact.phone}</p>
+                    <p className="contact-relationship">{contact.relationship}</p>
+                  </div>
+                </div>
+                
+                <div className="contact-actions">
+                  <button 
+                    className="btn btn-danger btn-sm"
+                    onClick={() => deleteEmergencyContact(contact.id)}
+                  >
+                    🗑️ Delete
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-contacts">
+            <div className="empty-contacts-icon">📞</div>
+            <h3 className="empty-contacts-title">No Emergency Contacts</h3>
+            <p className="empty-contacts-text">
+              Add emergency contacts to receive SOS alerts and live location sharing
+            </p>
+            <button 
+              className="btn btn-primary"
+              onClick={() => setShowAddContactModal(true)}
+            >
+              Add Your First Contact
+            </button>
+          </div>
+        )}
+      </div>
+      
     </div>
   );
 
+
   if (!isLoggedIn) {
-    return (
-      <div className="login-container">
-        <div className="login-card">
-          <h1>🛡️ Women Safety App</h1>
-          <p>Your Safety, Our Priority</p>
-          <button className="btn btn-primary" onClick={() => setIsLoggedIn(true)}>
-            Demo Login
-          </button>
-          <p className="demo-note">This is a demo version for hackathon presentation</p>
-        </div>
-      </div>
-    );
+    return <LoginScreen onLogin={handleMobileLogin} />;
   }
 
   return (
     <div className="app">
       <header className="app-header">
-        <h1>🛡️ Women Safety App</h1>
+        <div className="header-left">
+          <h1>🛡️ SafeHER</h1>
+          <span className="app-tagline">Women Safety Platform</span>
+        </div>
         <div className="user-info">
-          <span>Welcome, {user.name}</span>
-          <button className="btn btn-sm" onClick={() => setIsLoggedIn(false)}>
-            Logout
+          <div className="user-details">
+            <span className="user-name">Welcome, {user.name}</span>
+            <span className="user-phone">{user.phone}</span>
+          </div>
+          <button className="btn btn-sm logout-btn" onClick={handleLogout}>
+            🚪 Logout
           </button>
         </div>
       </header>
@@ -939,12 +1181,6 @@ function App() {
           🗺️ Crime Heatmap
         </button>
         <button 
-          className={`tab-btn ${activeTab === 'here' ? 'active' : ''}`}
-          onClick={() => setActiveTab('here')}
-        >
-          🗺️ HERE APIs
-        </button>
-        <button 
           className={`tab-btn ${activeTab === 'emergency' ? 'active' : ''}`}
           onClick={() => setActiveTab('emergency')}
         >
@@ -957,9 +1193,79 @@ function App() {
         {activeTab === 'geofencing' && <GeofencingTab />}
         {activeTab === 'crime' && <CrimeReportingTab />}
         {activeTab === 'heatmap' && <HeatmapTab />}
-        {activeTab === 'here' && <HereApiTab />}
         {activeTab === 'emergency' && <EmergencyTab />}
       </main>
+      
+      {/* Add Contact Modal - Outside main content to prevent re-rendering */}
+      {showAddContactModal && (
+        <div className="modal-overlay">
+          <div className="modal">
+            <div className="modal-header">
+              <h3>Add Emergency Contact</h3>
+              <button 
+                className="modal-close"
+                onClick={() => setShowAddContactModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            
+            <div className="modal-body">
+              <div className="form-group">
+                <label>Name:</label>
+                <input 
+                  type="text"
+                  value={newContact.name}
+                  onChange={(e) => setNewContact({...newContact, name: e.target.value})}
+                  placeholder="Enter contact name"
+                />
+              </div>
+              
+              <div className="form-group">
+                <label>Phone Number:</label>
+                <input 
+                  type="tel"
+                  value={newContact.phone}
+                  onChange={(e) => setNewContact({...newContact, phone: e.target.value})}
+                  placeholder="Enter phone number"
+                />
+              </div>
+              
+              <div className="form-group">
+                <label>Relationship:</label>
+                <select 
+                  value={newContact.relationship}
+                  onChange={(e) => setNewContact({...newContact, relationship: e.target.value})}
+                >
+                  <option value="">Select relationship</option>
+                  <option value="Family">Family</option>
+                  <option value="Friend">Friend</option>
+                  <option value="Partner">Partner</option>
+                  <option value="Guardian">Guardian</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+            </div>
+            
+            <div className="modal-footer">
+              <button 
+                className="btn btn-secondary"
+                onClick={() => setShowAddContactModal(false)}
+              >
+                Cancel
+              </button>
+              
+              <button 
+                className="btn btn-primary"
+                onClick={addEmergencyContact}
+                disabled={!newContact.name || !newContact.phone}
+              >
+                Add Contact
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

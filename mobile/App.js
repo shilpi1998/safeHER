@@ -59,7 +59,8 @@ export default function App() {
   // Live Location Sharing state
   const [isLiveSharing, setIsLiveSharing] = useState(false);
   const [liveSharingSession, setLiveSharingSession] = useState(null);
-  const [liveSharingDuration, setLiveSharingDuration] = useState(3600000); // 1 hour default
+  const [isCheckingStatus, setIsCheckingStatus] = useState(false);
+  const [liveSharingDuration, setLiveSharingDuration] = useState(3600000); // 1 hour default (how long sharing lasts)
   
   // HERE API States
   const [hereAddress, setHereAddress] = useState(null);
@@ -99,10 +100,21 @@ export default function App() {
   useEffect(() => {
     // Load geofences when user logs in
     if (user && user.id) {
+      console.log(`📍 LIVE LOCATION: User loaded, initial state - isLiveSharing: ${isLiveSharing}, session: ${!!liveSharingSession}`);
       loadGeofences();
       checkLiveSharingStatus();
+      
+      // Set up periodic status check every 30 seconds when live sharing is active
+      const statusInterval = setInterval(() => {
+        if (isLiveSharing) {
+          console.log(`📍 LIVE LOCATION: Periodic status check for active session`);
+          checkLiveSharingStatus();
+        }
+      }, 30000);
+      
+      return () => clearInterval(statusInterval);
     }
-  }, [user]);
+  }, [user, isLiveSharing]);
 
   // Cleanup location tracking on unmount
   useEffect(() => {
@@ -434,6 +446,14 @@ export default function App() {
     try {
       console.log(`\n📍 LIVE LOCATION: Starting live sharing for user ${user.id}`);
       
+      // Auto-enable location tracking if not already enabled
+      if (!isTracking) {
+        console.log(`📍 LIVE LOCATION: Auto-enabling location tracking for live sharing`);
+        await startLocationTracking();
+        // Wait a moment for location tracking to start
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      
       const response = await axios.post(`${API_BASE_URL}/live-location/start`, {
         userId: user.id,
         duration: liveSharingDuration
@@ -443,6 +463,31 @@ export default function App() {
         setIsLiveSharing(true);
         setLiveSharingSession(response.data.session);
 
+        // Immediately update location after starting session
+        if (location) {
+          console.log(`📍 LIVE LOCATION: Immediately updating location after starting session`);
+          console.log(`📍 LIVE LOCATION: Session ID: ${response.data.session.id}`);
+          console.log(`📍 LIVE LOCATION: Current location: ${location.latitude}, ${location.longitude}`);
+          
+          // Wait a moment for session to be fully stored
+          await new Promise(resolve => setTimeout(resolve, 500));
+          
+          // Call updateLiveLocation directly without the isLiveSharing check
+          try {
+            const updateResponse = await axios.post(`${API_BASE_URL}/live-location/update`, {
+              userId: user.id,
+              latitude: location.latitude,
+              longitude: location.longitude,
+              address: 'Current Location'
+            });
+            console.log(`✅ LIVE LOCATION: Immediate location update successful:`, updateResponse.data);
+          } catch (error) {
+            console.error('❌ LIVE LOCATION: Error in immediate location update:', error);
+            console.error('❌ LIVE LOCATION: Error response:', error.response?.data);
+          }
+        } else {
+          console.log(`⚠️ LIVE LOCATION: No current location available for immediate update`);
+        }
         
         Alert.alert(
           '📍 Live Location Sharing Started',
@@ -477,46 +522,95 @@ export default function App() {
         );
         
         console.log(`✅ LIVE LOCATION: Sharing stopped successfully`);
+      } else {
+        // If stop failed, check actual status
+        console.log(`⚠️ LIVE LOCATION: Stop failed, checking actual status`);
+        await checkLiveSharingStatus();
       }
     } catch (error) {
       console.error('❌ LIVE LOCATION: Error stopping live sharing:', error);
-      Alert.alert('Error', 'Failed to stop live location sharing');
+      console.error('❌ LIVE LOCATION: Error response:', error.response?.data);
+      console.error('❌ LIVE LOCATION: Error status:', error.response?.status);
+      
+      // Check actual status after error
+      console.log('🔄 LIVE LOCATION: Checking actual status after stop error');
+      await checkLiveSharingStatus();
+      
+      Alert.alert(
+        'Error', 
+        `Failed to stop live location sharing: ${error.response?.data?.error || error.message}`
+      );
     }
   };
   
   const updateLiveLocation = async (coords) => {
-    if (!isLiveSharing || !liveSharingSession) return;
+    console.log(`📍 LIVE LOCATION: updateLiveLocation called`);
+    console.log(`📍 LIVE LOCATION: isLiveSharing: ${isLiveSharing}`);
+    console.log(`📍 LIVE LOCATION: liveSharingSession: ${!!liveSharingSession}`);
+    console.log(`📍 LIVE LOCATION: session ID: ${liveSharingSession?.id}`);
+    console.log(`📍 LIVE LOCATION: coords: ${coords.latitude}, ${coords.longitude}`);
+    
+    if (!isLiveSharing || !liveSharingSession) {
+      console.log(`⚠️ LIVE LOCATION: Skipping update - isLiveSharing: ${isLiveSharing}, session: ${!!liveSharingSession}`);
+      return;
+    }
     
     try {
       console.log(`📍 LIVE LOCATION: Updating location for session ${liveSharingSession.id}`);
       
-      await axios.post(`${API_BASE_URL}/live-location/update`, {
+      const response = await axios.post(`${API_BASE_URL}/live-location/update`, {
         userId: user.id,
         latitude: coords.latitude,
         longitude: coords.longitude,
         address: 'Current Location'
       });
       
-      console.log(`✅ LIVE LOCATION: Location updated successfully`);
+      console.log(`✅ LIVE LOCATION: Location updated successfully:`, response.data);
 
     } catch (error) {
       console.error('❌ LIVE LOCATION: Error updating location:', error);
+      console.error('❌ LIVE LOCATION: Error response:', error.response?.data);
     }
   };
   
   const checkLiveSharingStatus = async () => {
+    if (isCheckingStatus) {
+      console.log(`📍 LIVE LOCATION: Status check already in progress, skipping`);
+      return;
+    }
+    
     try {
+      setIsCheckingStatus(true);
+      console.log(`📍 LIVE LOCATION: Checking status for user ${user?.id}`);
+      
+      if (!user?.id) {
+        console.log(`⚠️ LIVE LOCATION: No user ID available, skipping status check`);
+        setIsLiveSharing(false);
+        setLiveSharingSession(null);
+        return;
+      }
+      
       const response = await axios.get(`${API_BASE_URL}/live-location/status/${user.id}`);
       
-      if (response.data.success && response.data.isActive) {
+      console.log(`📍 LIVE LOCATION: Status response:`, response.data);
+      
+      if (response.data.success && response.data.isActive && response.data.session) {
+        console.log(`✅ LIVE LOCATION: Active session found:`, response.data.session.id);
         setIsLiveSharing(true);
         setLiveSharingSession(response.data.session);
       } else {
+        console.log(`❌ LIVE LOCATION: No active session found`);
         setIsLiveSharing(false);
         setLiveSharingSession(null);
       }
     } catch (error) {
       console.error('❌ LIVE LOCATION: Error checking status:', error);
+      console.error('❌ LIVE LOCATION: Error response:', error.response?.data);
+      // On error, assume no active session
+      setIsLiveSharing(false);
+      setLiveSharingSession(null);
+    } finally {
+      setIsCheckingStatus(false);
     }
   };
 
@@ -540,7 +634,7 @@ export default function App() {
       const subscription = await Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.Balanced,
-          timeInterval: 30000, // Update every 30 seconds
+          timeInterval: 30000, // 30 seconds default
           distanceInterval: 10, // Update every 10 meters
         },
         (location) => {
@@ -953,11 +1047,6 @@ export default function App() {
       
       setHeatmapData(response.data.heatmapData);
       console.log(`✅ Loaded ${response.data.totalCrimes} crime reports for heatmap`);
-      
-      Alert.alert(
-        'Heatmap Data Loaded', 
-        `Found ${response.data.totalCrimes} crime incidents in your area`
-      );
     } catch (error) {
       console.error('❌ Error loading heatmap data:', error);
       Alert.alert('Error', 'Failed to load heatmap data. Please check your internet connection and try again.');
@@ -982,11 +1071,6 @@ export default function App() {
       
       setHeatmapData(response.data.heatmapData);
       console.log(`✅ Loaded ${response.data.totalCrimes} HSR crime reports for heatmap`);
-      
-      Alert.alert(
-        'HSR Layout Heatmap Loaded', 
-        `Found ${response.data.totalCrimes} crime incidents in HSR Layout, Bengaluru (560068)`
-      );
     } catch (error) {
       console.error('❌ Error loading HSR heatmap data:', error);
       Alert.alert('Error', 'Failed to load HSR Layout heatmap data. Please check your internet connection and try again.');
@@ -1232,11 +1316,6 @@ export default function App() {
       
       setHeatmapData(response.data.heatmap || []);
       console.log(`✅ MOBILE: Heatmap loaded: ${response.data.heatmap?.length || 0} incidents`);
-      
-      Alert.alert(
-        'Heatmap Loaded',
-        `Found ${response.data.heatmap?.length || 0} crime incidents in the area`
-      );
       
     } catch (error) {
       console.error('❌ MOBILE: Error loading heatmap:', error);
@@ -1487,7 +1566,7 @@ export default function App() {
               color="#fff" 
             />
             <Text style={styles.actionButtonText}>
-              {isTracking ? 'Stop Geofencing' : 'Start Geofencing'}
+              {isTracking ? 'Stop Location Monitoring' : 'Start Location Monitoring'}
             </Text>
           </TouchableOpacity>
 
@@ -1507,8 +1586,75 @@ export default function App() {
             Share your real-time location with emergency contacts
           </Text>
           
+          {/* Duration Selection */}
+          <View style={styles.intervalSelection}>
+            <Text style={styles.intervalLabel}>Sharing Duration:</Text>
+            <View style={styles.intervalButtons}>
+              <TouchableOpacity 
+                style={[
+                  styles.intervalButton, 
+                  liveSharingDuration === 900000 && styles.intervalButtonActive
+                ]}
+                onPress={() => setLiveSharingDuration(900000)}
+              >
+                <Text style={[
+                  styles.intervalButtonText,
+                  liveSharingDuration === 900000 && styles.intervalButtonTextActive
+                ]}>15m</Text>
+              </TouchableOpacity>
+              <TouchableOpacity 
+                style={[
+                  styles.intervalButton, 
+                  liveSharingDuration === 1800000 && styles.intervalButtonActive
+                ]}
+                onPress={() => setLiveSharingDuration(1800000)}
+              >
+                <Text style={[
+                  styles.intervalButtonText,
+                  liveSharingDuration === 1800000 && styles.intervalButtonTextActive
+                ]}>30m</Text>
+              </TouchableOpacity>
+              <TouchableOpacity 
+                style={[
+                  styles.intervalButton, 
+                  liveSharingDuration === 3600000 && styles.intervalButtonActive
+                ]}
+                onPress={() => setLiveSharingDuration(3600000)}
+              >
+                <Text style={[
+                  styles.intervalButtonText,
+                  liveSharingDuration === 3600000 && styles.intervalButtonTextActive
+                ]}>1h</Text>
+              </TouchableOpacity>
+              <TouchableOpacity 
+                style={[
+                  styles.intervalButton, 
+                  liveSharingDuration === 7200000 && styles.intervalButtonActive
+                ]}
+                onPress={() => setLiveSharingDuration(7200000)}
+              >
+                <Text style={[
+                  styles.intervalButtonText,
+                  liveSharingDuration === 7200000 && styles.intervalButtonTextActive
+                ]}>2h</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.intervalDescription}>
+              How long to share your location (auto-stops after duration)
+            </Text>
+          </View>
+          
+          
           <View style={styles.liveSharingButtons}>
-            {!isLiveSharing ? (
+            {isCheckingStatus ? (
+              <TouchableOpacity 
+                style={[styles.actionButton, styles.liveSharingButton, { opacity: 0.6 }]} 
+                disabled={true}
+              >
+                <Ionicons name="hourglass" size={20} color="#fff" />
+                <Text style={[styles.actionButtonText, { fontSize: 14, fontWeight: '600' }]}>Checking Status...</Text>
+              </TouchableOpacity>
+            ) : !isLiveSharing || !liveSharingSession ? (
               <TouchableOpacity 
                 style={[styles.actionButton, styles.liveSharingButton]} 
                 onPress={startLiveLocationSharing}
@@ -1701,9 +1847,14 @@ export default function App() {
 
         {/* Action Buttons */}
         <View style={styles.actionButtons}>
-          <TouchableOpacity style={styles.actionButton} onPress={createGeofence}>
-            <Ionicons name="add-circle-outline" size={24} color="#fff" />
-            <Text style={styles.actionButtonText}>Create Geofence</Text>
+          <TouchableOpacity 
+            style={[styles.actionButton, isTracking ? styles.secondaryButton : styles.primaryButton]} 
+            onPress={isTracking ? createGeofence : startLocationTracking}
+          >
+            <Ionicons name={isTracking ? "add-circle-outline" : "location"} size={24} color="#fff" />
+            <Text style={styles.actionButtonText}>
+              {isTracking ? "Create Geofence" : "Enable Location Tracking"}
+            </Text>
           </TouchableOpacity>
 
           <TouchableOpacity 
@@ -1771,9 +1922,11 @@ export default function App() {
               </Text>
               <TouchableOpacity 
                 style={styles.createFirstGeofenceButton}
-                onPress={createGeofence}
+                onPress={isTracking ? createGeofence : startLocationTracking}
               >
-                <Text style={styles.createFirstGeofenceText}>Create Your First Geofence</Text>
+                <Text style={styles.createFirstGeofenceText}>
+                  {isTracking ? "Create Your First Geofence" : "Enable Location Tracking"}
+                </Text>
               </TouchableOpacity>
             </View>
           )}
@@ -2812,6 +2965,54 @@ const styles = StyleSheet.create({
     color: '#666',
     marginBottom: 6,
     lineHeight: 16,
+  },
+  intervalSelection: {
+    marginVertical: 16,
+    padding: 12,
+    backgroundColor: '#f8f9fa',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#e9ecef',
+  },
+  intervalLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2c3e50',
+    marginBottom: 8,
+  },
+  intervalButtons: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  intervalButton: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    marginHorizontal: 2,
+    backgroundColor: '#ecf0f1',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#bdc3c7',
+    alignItems: 'center',
+  },
+  intervalButtonActive: {
+    backgroundColor: '#3498db',
+    borderColor: '#2980b9',
+  },
+  intervalButtonText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#7f8c8d',
+  },
+  intervalButtonTextActive: {
+    color: '#fff',
+  },
+  intervalDescription: {
+    fontSize: 11,
+    color: '#95a5a6',
+    textAlign: 'center',
+    fontStyle: 'italic',
   },
   sectionSubtitle: {
     fontSize: 14,

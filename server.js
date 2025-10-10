@@ -254,6 +254,12 @@ async function initializeDatabase() {
   try {
     await db.init();
     
+    // Sync live sessions from database on startup
+    await liveLocationSharing.syncSessionsFromDatabase();
+    
+    // Cleanup expired sessions
+    await db.cleanupExpiredSessions();
+    
     // Add demo users to database
     const demoUsers = [
       {
@@ -836,11 +842,93 @@ app.get('/api/user/:userId/emergency-contacts', async (req, res) => {
     console.log(`🔓 Emergency contacts decrypted for user ${user.name}`);
     
     res.json({
-      emergencyContacts: decryptedContacts
+      success: true,
+      contacts: decryptedContacts
     });
   } catch (error) {
     console.error('❌ Get emergency contacts error:', error);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Add emergency contact
+app.post('/api/emergency-contacts', async (req, res) => {
+  console.log('🔄 Emergency contact POST request received:', req.body);
+  
+  const { userId, name, phone, relationship } = req.body;
+  
+  if (!userId || !name || !phone) {
+    console.error('❌ Missing required fields:', { userId, name, phone });
+    return res.status(400).json({ error: 'User ID, name, and phone are required' });
+  }
+  
+  try {
+    console.log('🔍 Looking up user:', userId);
+    const user = await db.getUserById(userId);
+    if (!user) {
+      console.error('❌ User not found:', userId);
+      return res.status(404).json({ error: 'User not found' });
+    }
+    
+    console.log('✅ User found:', user.name);
+    console.log('📱 Adding emergency contact:', { name, phone, relationship });
+    
+    const contact = await db.addEmergencyContact(userId, { name, phone, relationship });
+    console.log(`📱 Emergency contact added for ${user.name}: ${contact.name} (${contact.phone})`);
+    
+    res.json({
+      success: true,
+      contact: contact
+    });
+  } catch (error) {
+    console.error('❌ Add emergency contact error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Delete emergency contact
+app.delete('/api/emergency-contacts/:contactId', async (req, res) => {
+  const { contactId } = req.params;
+  
+  try {
+    await db.deleteEmergencyContact(contactId);
+    console.log(`📱 Emergency contact deleted: ${contactId}`);
+    
+    res.json({
+      success: true,
+      message: 'Emergency contact deleted successfully'
+    });
+  } catch (error) {
+    console.error('❌ Delete emergency contact error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Clear all live location sessions
+app.post('/api/live-location/clear-all', async (req, res) => {
+  try {
+    console.log('🧹 LIVE LOCATION: Clear all sessions request received');
+    
+    const result = await liveLocationSharing.clearAllSessions();
+    
+    if (result.success) {
+      res.json({
+        success: true,
+        message: result.message,
+        clearedCount: result.clearedCount
+      });
+    } else {
+      res.status(500).json({
+        success: false,
+        error: result.error
+      });
+    }
+  } catch (error) {
+    console.error('❌ LIVE LOCATION: Clear all sessions error:', error);
+    res.status(500).json({ 
+      success: false,
+      error: 'Failed to clear live location sessions' 
+    });
   }
 });
 
@@ -1281,13 +1369,13 @@ app.get('/api/admin/geofence-violations', async (req, res) => {
 
 // Live Location Sharing functionality
 const liveLocationSharing = {
-  // Active live location sessions
+  // Active live location sessions (in-memory for fast access)
   activeSessions: new Map(),
   
   // Start live location sharing session
-  startLiveSharing(userId, duration = 3600000) { // Default 1 hour
+  async startLiveSharing(userId, duration = 3600000, updateInterval = 30000) { // Default 1 hour, 30 seconds
     try {
-      console.log(`📍 LIVE LOCATION: Starting live sharing for user ${userId}`);
+      console.log(`📍 LIVE LOCATION: Starting live sharing for user ${userId} with ${updateInterval}ms interval`);
       
       const sessionId = `live_${userId}_${Date.now()}`;
       const session = {
@@ -1296,13 +1384,27 @@ const liveLocationSharing = {
         startTime: new Date(),
         endTime: new Date(Date.now() + duration),
         isActive: true,
-        lastLocation: null,
+        lastLocation: null, // Will be updated when first location is received
         sharedWith: [], // Emergency contacts who can view
-        shareUrl: `${process.env.BASE_URL || 'http://localhost:5000'}/live-location/${sessionId}`
+        shareUrl: `${process.env.BASE_URL || 'http://localhost:5000'}/live-location/${sessionId}`,
+        updateInterval: updateInterval
       };
       
+      // Store in memory for fast access
       this.activeSessions.set(sessionId, session);
-      console.log(`✅ LIVE LOCATION: Session ${sessionId} started`);
+      console.log(`✅ LIVE LOCATION: Session ${sessionId} stored in memory`);
+      
+      // Persist to database for reliability
+      try {
+        await db.createLiveSession(session);
+        console.log(`💾 LIVE LOCATION: Session ${sessionId} persisted to database`);
+      } catch (dbError) {
+        console.error(`❌ LIVE LOCATION: Failed to persist session to database:`, dbError);
+        // Continue with in-memory session even if database fails
+      }
+      
+      console.log(`📍 LIVE LOCATION: Active sessions count: ${this.activeSessions.size}`);
+      console.log(`📍 LIVE LOCATION: Session details:`, JSON.stringify(session, null, 2));
       
       // Auto-expire session after duration
       setTimeout(() => {
@@ -1317,16 +1419,23 @@ const liveLocationSharing = {
   },
   
   // Stop live location sharing session
-  stopLiveSharing(sessionId) {
+  async stopLiveSharing(sessionId) {
     try {
       const session = this.activeSessions.get(sessionId);
       if (session) {
         session.isActive = false;
         session.endTime = new Date();
-        console.log(`🛑 LIVE LOCATION: Session ${sessionId} stopped`);
+        console.log(`🛑 LIVE LOCATION: Session ${sessionId} stopped in memory`);
         
-        // Notify emergency contacts that sharing has stopped
-        this.notifySharingStopped(session);
+        // Update database
+        try {
+          await db.stopLiveSession(sessionId);
+          console.log(`💾 LIVE LOCATION: Session ${sessionId} stopped in database`);
+        } catch (dbError) {
+          console.error(`❌ LIVE LOCATION: Failed to update database:`, dbError);
+        }
+        
+        // Emergency contact notifications removed for stop events
         
         return true;
       }
@@ -1338,20 +1447,37 @@ const liveLocationSharing = {
   },
   
   // Update location in active session
-  updateLocation(sessionId, location) {
+  async updateLocation(sessionId, location) {
     try {
+      console.log(`📍 LIVE LOCATION: Attempting to update location for session ${sessionId}`);
       const session = this.activeSessions.get(sessionId);
+      console.log(`📍 LIVE LOCATION: Session found: ${!!session}, isActive: ${session?.isActive}`);
+      
       if (session && session.isActive) {
-        session.lastLocation = {
+        const locationData = {
           latitude: location.latitude,
           longitude: location.longitude,
           timestamp: new Date(),
           address: location.address || 'Current Location'
         };
         
-        console.log(`📍 LIVE LOCATION: Updated location for session ${sessionId}`);
+        // Update in memory
+        session.lastLocation = locationData;
+        console.log(`📍 LIVE LOCATION: Successfully updated location in memory for session ${sessionId}: ${location.latitude}, ${location.longitude}`);
+        
+        // Update database
+        try {
+          await db.updateLiveSession(sessionId, { lastLocation: locationData });
+          console.log(`💾 LIVE LOCATION: Successfully updated location in database for session ${sessionId}`);
+        } catch (dbError) {
+          console.error(`❌ LIVE LOCATION: Failed to update database:`, dbError);
+          // Continue with in-memory update even if database fails
+        }
+        
         return true;
       }
+      
+      console.error(`❌ LIVE LOCATION: Session not found or inactive: ${sessionId}`);
       return false;
     } catch (error) {
       console.error('❌ LIVE LOCATION: Error updating location:', error);
@@ -1359,19 +1485,95 @@ const liveLocationSharing = {
     }
   },
   
-  // Get active session by user ID
-  getActiveSession(userId) {
+  // Get active session by user ID (hybrid approach)
+  async getActiveSession(userId) {
+    console.log(`📍 LIVE LOCATION: Looking for active session for user ${userId}`);
+    console.log(`📍 LIVE LOCATION: Total active sessions in memory: ${this.activeSessions.size}`);
+    
+    // First check in-memory sessions
     for (const [sessionId, session] of this.activeSessions) {
+      console.log(`📍 LIVE LOCATION: Checking memory session ${sessionId} for user ${session.userId}, isActive: ${session.isActive}`);
       if (session.userId === userId && session.isActive) {
+        console.log(`✅ LIVE LOCATION: Found active session in memory ${sessionId} for user ${userId}`);
+        console.log(`📍 LIVE LOCATION: Session details:`, JSON.stringify(session, null, 2));
         return session;
       }
     }
+    
+    // If not found in memory, check database
+    console.log(`📍 LIVE LOCATION: No active session in memory, checking database for user ${userId}`);
+    try {
+      const dbSessions = await db.getActiveLiveSessions(userId);
+      console.log(`📍 LIVE LOCATION: Database returned ${dbSessions.length} sessions`);
+      
+      if (dbSessions.length > 0) {
+        const session = dbSessions[0]; // Get the most recent active session
+        console.log(`✅ LIVE LOCATION: Found active session in database ${session.id} for user ${userId}`);
+        console.log(`📍 LIVE LOCATION: Database session details:`, JSON.stringify(session, null, 2));
+        
+        // Restore to memory for future fast access
+        this.activeSessions.set(session.id, session);
+        console.log(`💾 LIVE LOCATION: Restored session ${session.id} to memory from database`);
+        
+        return session;
+      } else {
+        console.log(`📍 LIVE LOCATION: No active sessions found in database for user ${userId}`);
+      }
+    } catch (dbError) {
+      console.error(`❌ LIVE LOCATION: Error checking database:`, dbError);
+    }
+    
+    console.log(`❌ LIVE LOCATION: No active session found for user ${userId}`);
     return null;
   },
+
+  // Sync active sessions from database on startup
+  async syncSessionsFromDatabase() {
+    try {
+      console.log(`🔄 LIVE LOCATION: Syncing active sessions from database...`);
+      const activeSessions = await db.getActiveLiveSessions();
+      
+      for (const session of activeSessions) {
+        this.activeSessions.set(session.id, session);
+        console.log(`💾 LIVE LOCATION: Restored session ${session.id} to memory`);
+      }
+      
+      console.log(`✅ LIVE LOCATION: Synced ${activeSessions.length} active sessions from database`);
+    } catch (error) {
+      console.error(`❌ LIVE LOCATION: Error syncing sessions from database:`, error);
+    }
+  },
   
-  // Get session by session ID
-  getSession(sessionId) {
-    return this.activeSessions.get(sessionId);
+  // Get session by session ID (hybrid approach)
+  async getSession(sessionId) {
+    console.log(`📍 LIVE LOCATION: Getting session ${sessionId}`);
+    
+    // First check in-memory sessions
+    const memorySession = this.activeSessions.get(sessionId);
+    if (memorySession) {
+      console.log(`✅ LIVE LOCATION: Found session ${sessionId} in memory`);
+      return memorySession;
+    }
+    
+    // If not found in memory, check database
+    console.log(`📍 LIVE LOCATION: Session ${sessionId} not in memory, checking database`);
+    try {
+      const dbSession = await db.getLiveSession(sessionId);
+      if (dbSession) {
+        console.log(`✅ LIVE LOCATION: Found session ${sessionId} in database`);
+        
+        // Restore to memory for future fast access
+        this.activeSessions.set(sessionId, dbSession);
+        console.log(`💾 LIVE LOCATION: Restored session ${sessionId} to memory from database`);
+        
+        return dbSession;
+      }
+    } catch (dbError) {
+      console.error(`❌ LIVE LOCATION: Error checking database for session ${sessionId}:`, dbError);
+    }
+    
+    console.log(`❌ LIVE LOCATION: Session ${sessionId} not found in memory or database`);
+    return null;
   },
   
   // Notify emergency contacts about live sharing
@@ -1400,50 +1602,54 @@ const liveLocationSharing = {
     }
   },
   
-  // Notify emergency contacts that sharing has stopped
-  async notifySharingStopped(session) {
+  // Clear all live location sessions
+  async clearAllSessions() {
     try {
-      console.log(`📱 LIVE LOCATION: Notifying contacts that sharing stopped`);
+      console.log(`🧹 LIVE LOCATION: Clearing all active sessions`);
       
-      // Get emergency contacts for the user
-      const emergencyContacts = await db.getEmergencyContacts(session.userId);
+      // Clear in-memory sessions
+      const memoryCount = this.activeSessions.size;
+      this.activeSessions.clear();
+      console.log(`🧹 LIVE LOCATION: Cleared ${memoryCount} sessions from memory`);
       
-      for (const contact of emergencyContacts) {
-        if (contact.phone && contact.phone !== '[ENCRYPTED]') {
-          const message = `🛑 LIVE LOCATION SHARING STOPPED 🛑\n\n${session.userId} has stopped sharing their live location.\n\nLast location: ${session.lastLocation ? `${session.lastLocation.latitude.toFixed(6)}, ${session.lastLocation.longitude.toFixed(6)}` : 'Unknown'}\n\nTime: ${new Date().toLocaleString()}\n\n-SafeHER`;
-          
-          try {
-            await twilioClient.messages.create({
-              body: message,
-              from: TWILIO_PHONE_NUMBER,
-              to: contact.phone
-            });
-            console.log(`✅ LIVE LOCATION: Stop notification sent to ${contact.phone}`);
-          } catch (smsError) {
-            console.error(`❌ LIVE LOCATION: Stop SMS failed for ${contact.phone}:`, smsError.message);
-          }
-        }
-      }
+      // Clear database sessions
+      await db.clearAllLiveSessions();
+      console.log(`🧹 LIVE LOCATION: Cleared all sessions from database`);
+      
+      return {
+        success: true,
+        message: `Cleared ${memoryCount} active sessions`,
+        clearedCount: memoryCount
+      };
     } catch (error) {
-      console.error('❌ LIVE LOCATION: Error notifying sharing stopped:', error);
+      console.error('❌ LIVE LOCATION: Error clearing sessions:', error);
+      return {
+        success: false,
+        error: 'Failed to clear sessions'
+      };
     }
   }
+  
 };
 
 // Live Location Sharing API Endpoints
 app.post('/api/live-location/start', async (req, res) => {
-  const { userId, duration } = req.body;
+  const { userId, duration, updateInterval } = req.body;
+  
+  console.log(`📍 LIVE LOCATION: Start endpoint called with body:`, JSON.stringify(req.body));
   
   if (!userId) {
+    console.error('❌ LIVE LOCATION: No userId provided in request');
     return res.status(400).json({ error: 'User ID is required' });
   }
   
   try {
-    console.log(`📍 LIVE LOCATION: Start request from user ${userId}`);
+    console.log(`📍 LIVE LOCATION: Start request from user ${userId} with ${updateInterval || 30000}ms interval`);
     
     // Check if user already has an active session
-    const existingSession = liveLocationSharing.getActiveSession(userId);
+    const existingSession = await liveLocationSharing.getActiveSession(userId);
     if (existingSession) {
+      console.log(`📍 LIVE LOCATION: User ${userId} already has active session`);
       return res.json({
         success: true,
         message: 'Live location sharing already active',
@@ -1452,17 +1658,22 @@ app.post('/api/live-location/start', async (req, res) => {
     }
     
     // Start new live sharing session
-    const session = liveLocationSharing.startLiveSharing(userId, duration || 3600000);
+    console.log(`📍 LIVE LOCATION: Starting new session for user ${userId}`);
+    const session = await liveLocationSharing.startLiveSharing(userId, duration || 3600000, updateInterval || 30000);
     if (!session) {
+      console.error(`❌ LIVE LOCATION: Failed to create session for user ${userId}`);
       return res.status(500).json({ error: 'Failed to start live location sharing' });
     }
     
     // Get emergency contacts to notify
     const emergencyContacts = await db.getEmergencyContacts(userId);
+    console.log(`📍 LIVE LOCATION: Found ${emergencyContacts.length} emergency contacts for user ${userId}`);
     
     // Notify emergency contacts
+    console.log('📍 LIVE LOCATION: Notifying emergency contacts', JSON.stringify(session));
     await liveLocationSharing.notifySharingStarted(session, emergencyContacts);
     
+    console.log(`✅ LIVE LOCATION: Successfully started session for user ${userId}`);
     res.json({
       success: true,
       message: 'Live location sharing started',
@@ -1486,14 +1697,20 @@ app.post('/api/live-location/stop', async (req, res) => {
     console.log(`📍 LIVE LOCATION: Stop request from user ${userId}`);
     
     // Find active session for user
-    const session = liveLocationSharing.getActiveSession(userId);
+    const session = await liveLocationSharing.getActiveSession(userId);
     if (!session) {
       return res.status(404).json({ error: 'No active live location session found' });
     }
     
     // Stop the session
-    const stopped = liveLocationSharing.stopLiveSharing(session.id);
-    if (!stopped) {
+    try {
+      const stopped = await liveLocationSharing.stopLiveSharing(session.id);
+      if (!stopped) {
+        console.error('❌ LIVE LOCATION: stopLiveSharing returned false');
+        return res.status(500).json({ error: 'Failed to stop live location sharing' });
+      }
+    } catch (stopError) {
+      console.error('❌ LIVE LOCATION: Error in stopLiveSharing:', stopError);
       return res.status(500).json({ error: 'Failed to stop live location sharing' });
     }
     
@@ -1511,7 +1728,13 @@ app.post('/api/live-location/stop', async (req, res) => {
 app.post('/api/live-location/update', async (req, res) => {
   const { userId, latitude, longitude, address } = req.body;
   
+  console.log(`📍 LIVE LOCATION: Update request received`);
+  console.log(`📍 LIVE LOCATION: User ID: ${userId}`);
+  console.log(`📍 LIVE LOCATION: Location: ${latitude}, ${longitude}`);
+  console.log(`📍 LIVE LOCATION: Address: ${address}`);
+  
   if (!userId || !latitude || !longitude) {
+    console.error(`❌ LIVE LOCATION: Missing required fields - userId: ${!!userId}, latitude: ${!!latitude}, longitude: ${!!longitude}`);
     return res.status(400).json({ error: 'User ID, latitude, and longitude are required' });
   }
   
@@ -1519,21 +1742,28 @@ app.post('/api/live-location/update', async (req, res) => {
     console.log(`📍 LIVE LOCATION: Update request from user ${userId}`);
     
     // Find active session for user
-    const session = liveLocationSharing.getActiveSession(userId);
+    const session = await liveLocationSharing.getActiveSession(userId);
+    console.log(`📍 LIVE LOCATION: Session found: ${!!session}, ID: ${session?.id}, isActive: ${session?.isActive}`);
+    
     if (!session) {
+      console.error(`❌ LIVE LOCATION: No active session found for user ${userId}`);
       return res.status(404).json({ error: 'No active live location session found' });
     }
     
     // Update location in session
-    const updated = liveLocationSharing.updateLocation(session.id, {
+    console.log(`📍 LIVE LOCATION: Updating session ${session.id} with location ${latitude}, ${longitude}`);
+    const updated = await liveLocationSharing.updateLocation(session.id, {
       latitude: parseFloat(latitude),
       longitude: parseFloat(longitude),
       address: address || 'Current Location'
     });
     
     if (!updated) {
+      console.error(`❌ LIVE LOCATION: Failed to update location for session ${session.id}`);
       return res.status(500).json({ error: 'Failed to update live location' });
     }
+    
+    console.log(`✅ LIVE LOCATION: Successfully updated location for session ${session.id}`);
     
     res.json({
       success: true,
@@ -1555,15 +1785,23 @@ app.get('/api/live-location/status/:userId', async (req, res) => {
   const { userId } = req.params;
   
   try {
-    const session = liveLocationSharing.getActiveSession(userId);
+    const session = await liveLocationSharing.getActiveSession(userId);
     
-    if (session) {
+    console.log(`📍 LIVE LOCATION: Status check result:`, {
+      session: session,
+      hasId: !!session?.id,
+      hasUserId: !!session?.userId,
+      isActive: session?.isActive
+    });
+    
+    if (session && session.id && session.userId && session.isActive) {
       res.json({
         success: true,
         isActive: true,
         session: session
       });
     } else {
+      console.log(`📍 LIVE LOCATION: Invalid or inactive session:`, session);
       res.json({
         success: true,
         isActive: false,
@@ -1581,7 +1819,18 @@ app.get('/live-location/:sessionId', async (req, res) => {
   const { sessionId } = req.params;
   
   try {
-    const session = liveLocationSharing.getSession(sessionId);
+    const session = await liveLocationSharing.getSession(sessionId);
+    
+    console.log(`📍 LIVE LOCATION: Public view request for session ${sessionId}`);
+    console.log(`📍 LIVE LOCATION: Session exists: ${!!session}, isActive: ${session?.isActive}, lastLocation: ${!!session?.lastLocation}`);
+    console.log(`📍 LIVE LOCATION: Session details:`, session ? {
+      id: session.id,
+      userId: session.userId,
+      isActive: session.isActive,
+      lastLocation: session.lastLocation,
+      startTime: session.startTime,
+      endTime: session.endTime
+    } : 'No session found');
     
     if (!session || !session.isActive) {
       return res.status(404).send(`
@@ -1596,20 +1845,33 @@ app.get('/live-location/:sessionId', async (req, res) => {
       `);
     }
     
-    // Generate HTML page with live location
+    // Generate HTML page with live location using HERE Maps JavaScript API
+    const hereApiKey = process.env.HERE_API_KEY || 'o3TzQ3NHmXLNvJZM1KxgKlesPuGBid-J0s_GF1oXmn8';
     const html = `
       <html>
         <head>
           <title>Live Location - SafeHER</title>
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
-          <script src="https://maps.googleapis.com/maps/api/js?key=YOUR_GOOGLE_MAPS_KEY"></script>
+          <link rel="stylesheet" type="text/css" href="https://js.api.here.com/v3/3.1/mapsjs-ui.css" />
+          <script type="text/javascript" src="https://js.api.here.com/v3/3.1/mapsjs-core.js"></script>
+          <script type="text/javascript" src="https://js.api.here.com/v3/3.1/mapsjs-service.js"></script>
+          <script type="text/javascript" src="https://js.api.here.com/v3/3.1/mapsjs-ui.js"></script>
+          <script type="text/javascript" src="https://js.api.here.com/v3/3.1/mapsjs-mapevents.js"></script>
           <style>
-            body { font-family: Arial, sans-serif; margin: 0; padding: 20px; }
-            .header { background: #e74c3c; color: white; padding: 20px; text-align: center; border-radius: 10px; margin-bottom: 20px; }
-            .info { background: #f8f9fa; padding: 15px; border-radius: 10px; margin-bottom: 20px; }
-            .map { height: 400px; border-radius: 10px; border: 2px solid #ddd; }
+            body { font-family: Arial, sans-serif; margin: 0; padding: 20px; background: #f5f5f5; }
+            .header { background: linear-gradient(135deg, #e74c3c, #c0392b); color: white; padding: 20px; text-align: center; border-radius: 15px; margin-bottom: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+            .info { background: white; padding: 20px; border-radius: 15px; margin-bottom: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+            .map { height: 400px; border-radius: 15px; border: 2px solid #ddd; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
             .status { text-align: center; margin-top: 20px; }
-            .refresh-btn { background: #3498db; color: white; padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; }
+            .refresh-btn { background: linear-gradient(135deg, #3498db, #2980b9); color: white; padding: 12px 24px; border: none; border-radius: 25px; cursor: pointer; font-size: 14px; font-weight: 600; box-shadow: 0 2px 4px rgba(0,0,0,0.2); transition: all 0.3s ease; }
+            .refresh-btn:hover { transform: translateY(-2px); box-shadow: 0 4px 8px rgba(0,0,0,0.3); }
+            .location-info { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 15px; }
+            .location-item { background: #f8f9fa; padding: 10px; border-radius: 8px; }
+            .location-item strong { color: #2c3e50; }
+            .warning { background: #fff3cd; border: 1px solid #ffeaa7; color: #856404; padding: 10px; border-radius: 8px; margin-top: 10px; }
+            .success { background: #d4edda; border: 1px solid #c3e6cb; color: #155724; padding: 10px; border-radius: 8px; margin-top: 10px; }
+            .map-link { color: #3498db; text-decoration: none; font-weight: 600; }
+            .map-link:hover { text-decoration: underline; }
           </style>
         </head>
         <body>
@@ -1620,33 +1882,110 @@ app.get('/live-location/:sessionId', async (req, res) => {
           
           <div class="info">
             <h3>📍 Current Location</h3>
-            <p><strong>Latitude:</strong> ${session.lastLocation ? session.lastLocation.latitude.toFixed(6) : 'N/A'}</p>
-            <p><strong>Longitude:</strong> ${session.lastLocation ? session.lastLocation.longitude.toFixed(6) : 'N/A'}</p>
-            <p><strong>Last Updated:</strong> ${session.lastLocation ? new Date(session.lastLocation.timestamp).toLocaleString() : 'N/A'}</p>
-            <p><strong>Session Expires:</strong> ${session.endTime.toLocaleString()}</p>
+            <div class="location-info">
+              <div class="location-item">
+                <strong>Latitude:</strong><br>
+                ${session.lastLocation ? session.lastLocation.latitude.toFixed(6) : 'N/A'}
+              </div>
+              <div class="location-item">
+                <strong>Longitude:</strong><br>
+                ${session.lastLocation ? session.lastLocation.longitude.toFixed(6) : 'N/A'}
+              </div>
+              <div class="location-item">
+                <strong>Last Updated:</strong><br>
+                ${session.lastLocation ? new Date(session.lastLocation.timestamp).toLocaleString() : 'N/A'}
+              </div>
+              <div class="location-item">
+                <strong>Session Expires:</strong><br>
+                ${session.endTime.toLocaleString()}
+              </div>
+            </div>
+            ${session.lastLocation ? 
+              '<div class="success">✅ Location data is available and being tracked</div>' : 
+              '<div class="warning">⚠️ Waiting for location data... The user needs to open the mobile app and share their location.</div>'
+            }
+            ${session.lastLocation ? 
+              `<p style="margin-top: 10px;"><a href="https://wego.here.com/directions/drive/mylocation/${session.lastLocation.latitude},${session.lastLocation.longitude}" target="_blank" class="map-link">🗺️ View on HERE WeGo</a></p>` : 
+              ''
+            }
           </div>
           
           <div id="map" class="map"></div>
           
           <div class="status">
             <button class="refresh-btn" onclick="location.reload()">🔄 Refresh Location</button>
-            <p style="margin-top: 10px; color: #666;">This page automatically updates every 30 seconds</p>
+            <p style="margin-top: 15px; color: #666; font-size: 14px;">This page automatically updates every 30 seconds</p>
           </div>
           
           <script>
             function initMap() {
-              const location = { lat: ${session.lastLocation ? session.lastLocation.latitude : 0}, lng: ${session.lastLocation ? session.lastLocation.longitude : 0} };
-              const map = new google.maps.Map(document.getElementById('map'), {
-                zoom: 15,
-                center: location
+              // Initialize HERE Maps platform
+              const platform = new H.service.Platform({
+                apikey: '${hereApiKey}'
               });
               
-              const marker = new google.maps.Marker({
-                position: location,
-                map: map,
-                title: 'Live Location'
-              });
+              // Get default map layers
+              const defaultLayers = platform.createDefaultLayers();
+              
+              // Default location (Bengaluru) if no location data
+              const defaultLocation = { lat: 12.9716, lng: 77.5946 };
+              const userLocation = ${session.lastLocation ? 
+                `{ lat: ${session.lastLocation.latitude}, lng: ${session.lastLocation.longitude} }` : 
+                'defaultLocation'
+              };
+              
+              // Initialize map
+              const map = new H.Map(
+                document.getElementById('map'),
+                defaultLayers.vector.normal.map,
+                {
+                  zoom: 15,
+                  center: userLocation
+                }
+              );
+              
+              // Add behavior for map interactions
+              const behavior = new H.mapevents.Behavior(new H.mapevents.MapEvents(map));
+              
+              // Add UI controls
+              const ui = H.ui.UI.createDefault(map, defaultLayers);
+              
+              // Add marker for user location
+              if (${session.lastLocation ? 'true' : 'false'}) {
+                const marker = new H.map.Marker(userLocation);
+                map.addObject(marker);
+                
+                // Add info bubble
+                const bubble = new H.ui.InfoBubble(userLocation, {
+                  content: '<div style="padding: 10px;"><strong>🚨 Live Location</strong><br>Real-time position<br><small>Lat: ${session.lastLocation ? session.lastLocation.latitude.toFixed(6) : 'N/A'}<br>Lng: ${session.lastLocation ? session.lastLocation.longitude.toFixed(6) : 'N/A'}</small></div>'
+                });
+                map.addObject(bubble);
+                
+                // Add accuracy circle
+                const circle = new H.map.Circle(userLocation, 100);
+                circle.setStyle({
+                  fillColor: 'rgba(231, 76, 60, 0.2)',
+                  strokeColor: '#e74c3c',
+                  lineWidth: 2
+                });
+                map.addObject(circle);
+              } else {
+                // Show default location with message
+                const marker = new H.map.Marker(defaultLocation);
+                map.addObject(marker);
+                
+                const bubble = new H.ui.InfoBubble(defaultLocation, {
+                  content: '<div style="padding: 10px;"><strong>📍 Default Location</strong><br>Waiting for location data...</div>'
+                });
+                map.addObject(bubble);
+              }
+              
+              // Resize map when window resizes
+              window.addEventListener('resize', () => map.getViewPort().resize());
             }
+            
+            // Initialize map when page loads
+            window.addEventListener('load', initMap);
             
             // Auto-refresh every 30 seconds
             setTimeout(() => location.reload(), 30000);

@@ -121,6 +121,23 @@ class Database {
         radius INTEGER NOT NULL,
         description TEXT,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )`,
+
+      // Live sessions table
+      `CREATE TABLE IF NOT EXISTS live_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        start_time DATETIME NOT NULL,
+        end_time DATETIME NOT NULL,
+        is_active BOOLEAN DEFAULT TRUE,
+        last_latitude REAL,
+        last_longitude REAL,
+        last_address TEXT,
+        last_updated DATETIME,
+        share_url TEXT NOT NULL,
+        update_interval INTEGER DEFAULT 30000,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
       )`
     ];
 
@@ -337,6 +354,128 @@ class Database {
     return await this.all(sql);
   }
 
+  // Live sessions operations
+  async createLiveSession(session) {
+    const sql = `INSERT INTO live_sessions (
+      id, user_id, start_time, end_time, is_active, share_url, update_interval
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)`;
+    
+    await this.run(sql, [
+      session.id,
+      session.userId,
+      session.startTime.toISOString(),
+      session.endTime.toISOString(),
+      session.isActive,
+      session.shareUrl,
+      session.updateInterval || 30000
+    ]);
+    
+    console.log(`💾 Live session ${session.id} saved to database`);
+    return session;
+  }
+
+  async updateLiveSession(sessionId, updates) {
+    const fields = [];
+    const values = [];
+    
+    if (updates.lastLocation) {
+      fields.push('last_latitude = ?', 'last_longitude = ?', 'last_address = ?', 'last_updated = ?');
+      values.push(
+        updates.lastLocation.latitude,
+        updates.lastLocation.longitude,
+        updates.lastLocation.address,
+        updates.lastLocation.timestamp.toISOString()
+      );
+    }
+    
+    if (updates.isActive !== undefined) {
+      fields.push('is_active = ?');
+      values.push(updates.isActive);
+    }
+    
+    if (fields.length === 0) return;
+    
+    const sql = `UPDATE live_sessions SET ${fields.join(', ')} WHERE id = ?`;
+    values.push(sessionId);
+    
+    await this.run(sql, values);
+    console.log(`💾 Live session ${sessionId} updated in database`);
+  }
+
+  async getLiveSession(sessionId) {
+    const sql = `SELECT * FROM live_sessions WHERE id = ?`;
+    const row = await this.get(sql, [sessionId]);
+    
+    if (!row) return null;
+    
+    return {
+      id: row.id,
+      userId: row.user_id,
+      startTime: new Date(row.start_time),
+      endTime: new Date(row.end_time),
+      isActive: Boolean(row.is_active),
+      lastLocation: row.last_latitude ? {
+        latitude: row.last_latitude,
+        longitude: row.last_longitude,
+        address: row.last_address,
+        timestamp: new Date(row.last_updated)
+      } : null,
+      shareUrl: row.share_url,
+      updateInterval: row.update_interval || 30000,
+      createdAt: new Date(row.created_at)
+    };
+  }
+
+  async getActiveLiveSessions(userId = null) {
+    let sql = `SELECT * FROM live_sessions WHERE is_active = 1`;
+    const params = [];
+    
+    if (userId) {
+      sql += ` AND user_id = ?`;
+      params.push(userId);
+    }
+    
+    sql += ` ORDER BY created_at DESC`;
+    
+    const rows = await this.all(sql, params);
+    
+    return rows.map(row => ({
+      id: row.id,
+      userId: row.user_id,
+      startTime: new Date(row.start_time),
+      endTime: new Date(row.end_time),
+      isActive: Boolean(row.is_active),
+      lastLocation: row.last_latitude ? {
+        latitude: row.last_latitude,
+        longitude: row.last_longitude,
+        address: row.last_address,
+        timestamp: new Date(row.last_updated)
+      } : null,
+      shareUrl: row.share_url,
+      updateInterval: row.update_interval || 30000,
+      createdAt: new Date(row.created_at)
+    }));
+  }
+
+  async stopLiveSession(sessionId) {
+    const sql = `UPDATE live_sessions SET is_active = 0 WHERE id = ?`;
+    await this.run(sql, [sessionId]);
+    console.log(`💾 Live session ${sessionId} stopped in database`);
+  }
+
+  async cleanupExpiredSessions() {
+    const sql = `UPDATE live_sessions SET is_active = 0 WHERE end_time < datetime('now') AND is_active = 1`;
+    const result = await this.run(sql);
+    console.log(`🧹 Cleaned up ${result.changes} expired live sessions`);
+  }
+
+  async clearAllLiveSessions() {
+    const sql = `UPDATE live_sessions SET is_active = 0 WHERE is_active = 1`;
+    const result = await this.run(sql);
+    console.log(`🧹 Cleared ${result.changes} active live sessions from database`);
+    return result.changes;
+  }
+
   // Statistics operations
   async getStats() {
     const stats = await Promise.all([
@@ -344,7 +483,8 @@ class Database {
       this.get(`SELECT COUNT(*) as count FROM emergency_alerts WHERE status = 'active'`),
       this.get(`SELECT COUNT(*) as count FROM crime_reports`),
       this.get(`SELECT COUNT(*) as count FROM geofences`),
-      this.get(`SELECT COUNT(*) as count FROM danger_zones`)
+      this.get(`SELECT COUNT(*) as count FROM danger_zones`),
+      this.get(`SELECT COUNT(*) as count FROM live_sessions WHERE is_active = 1`)
     ]);
 
     return {
@@ -352,7 +492,8 @@ class Database {
       activeAlerts: stats[1].count,
       totalCrimeReports: stats[2].count,
       totalGeofences: stats[3].count,
-      dangerZones: stats[4].count
+      dangerZones: stats[4].count,
+      activeLiveSessions: stats[5].count
     };
   }
 
