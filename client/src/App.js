@@ -96,6 +96,7 @@ function App() {
   const [geofences, setGeofences] = useState([]);
   const [crimeReports, setCrimeReports] = useState([]);
   const [heatmapData, setHeatmapData] = useState([]);
+  const [mumbaiHeatmapData, setMumbaiHeatmapData] = useState(null);
   const [activeTab, setActiveTab] = useState('dashboard');
   
   // HERE API States
@@ -106,6 +107,17 @@ function App() {
   const [safeRoute, setSafeRoute] = useState(null);
   const [mapImage, setMapImage] = useState(null);
   const [hereLoading, setHereLoading] = useState(false);
+  
+  // Route Avoidance States
+  const [routePlanning, setRoutePlanning] = useState(false);
+  const [startLocation, setStartLocation] = useState('');
+  const [endLocation, setEndLocation] = useState('');
+  const [suggestedRoute, setSuggestedRoute] = useState(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [avoidanceSuggestions, setAvoidanceSuggestions] = useState([]);
+  const [routePolyline, setRoutePolyline] = useState(null);
+  const [routeMarkers, setRouteMarkers] = useState([]);
+  const [dangerZoneAlerts, setDangerZoneAlerts] = useState([]);
   
   // Live Location Sharing States
   const [isLiveSharing, setIsLiveSharing] = useState(false);
@@ -136,6 +148,12 @@ function App() {
       setEmergencyAlerts(prev => [alert, ...prev]);
     });
 
+    newSocket.on('danger_zone_alert', (data) => {
+      console.log('🚨 Danger zone alert received:', data);
+      handleDangerZoneAlert(data);
+    });
+
+
     return () => newSocket.close();
   }, [user]);
 
@@ -145,13 +163,13 @@ function App() {
     if (savedUser) {
       const userData = JSON.parse(savedUser);
       setUser(userData);
-      setIsLoggedIn(true);
-      
+    setIsLoggedIn(true);
+    
       // Check live sharing status and load emergency contacts after user is set
-      setTimeout(() => {
-        checkLiveSharingStatus();
+    setTimeout(() => {
+      checkLiveSharingStatus();
         loadEmergencyContacts();
-      }, 1000);
+    }, 1000);
     }
   }, []);
 
@@ -369,25 +387,422 @@ function App() {
   };
 
   const loadHeatmapData = async () => {
-    if (!currentLocation) {
-      window.alert('Please enable location services first to load heatmap data.');
+    try {
+      console.log('🗺️ Loading Mumbai heatmap data...');
+      const response = await axios.get(`${API_BASE_URL}/crime/mumbai-heatmap`);
+      
+      if (response.data.success) {
+        setMumbaiHeatmapData(response.data);
+        console.log('✅ Mumbai heatmap data loaded:', response.data);
+        console.log(`📊 Loaded ${response.data.heatmapData.length} heatmap points with ${response.data.crimeStats.totalCrimes} total crimes`);
+        
+        // Initialize map after data is loaded
+        setTimeout(() => {
+          console.log('🗺️ Auto-initializing map with new data...');
+          initializeLeafletMap();
+        }, 1000);
+      } else {
+        throw new Error(response.data.error || 'Failed to load Mumbai heatmap data');
+      }
+    } catch (error) {
+      console.error('❌ Error loading Mumbai heatmap data:', error);
+      window.alert('Failed to load Mumbai heatmap data. Please try again.');
+    }
+  };
+
+  // HERE Maps Integration Functions
+  const initializeLeafletMap = () => {
+    console.log('🗺️ Initializing Leaflet Map...');
+    console.log('Heatmap data available:', !!mumbaiHeatmapData);
+    
+    if (!mumbaiHeatmapData) {
+      console.log('⚠️ No heatmap data available for map initialization');
       return;
     }
 
     try {
-      const response = await axios.get(`${API_BASE_URL}/crime/heatmap`, {
-        params: {
-          latitude: currentLocation.latitude,
-          longitude: currentLocation.longitude,
-          radius: 5000 // 5km radius
+      // Load Leaflet CSS and JS if not already loaded
+      if (!window.L) {
+        console.log('📡 Loading Leaflet scripts...');
+        
+        // Load CSS
+        const cssLink = document.createElement('link');
+        cssLink.rel = 'stylesheet';
+        cssLink.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+        cssLink.integrity = 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';
+        cssLink.crossOrigin = '';
+        document.head.appendChild(cssLink);
+        
+        // Load JS
+        const script = document.createElement('script');
+        script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+        script.integrity = 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';
+        script.crossOrigin = '';
+        script.onload = () => {
+          console.log('✅ Leaflet loaded');
+          createLeafletMap();
+        };
+        script.onerror = (error) => {
+          console.error('❌ Error loading Leaflet:', error);
+        };
+        document.head.appendChild(script);
+      } else {
+        console.log('✅ Leaflet already loaded');
+        createLeafletMap();
+      }
+    } catch (error) {
+      console.error('❌ Error initializing Leaflet Map:', error);
+    }
+  };
+
+  const createLeafletMap = () => {
+    try {
+      console.log('🗺️ Creating Leaflet Map instance...');
+      
+      // Check if map container exists
+      const mapContainer = document.getElementById('mumbai-crime-map');
+      if (!mapContainer) {
+        console.error('❌ Map container not found: #mumbai-crime-map');
+        return;
+      }
+      console.log('✅ Map container found');
+      
+      // Mumbai center coordinates
+      const mumbaiCenter = [19.0760, 72.8777];
+      console.log('📍 Mumbai center:', mumbaiCenter);
+      
+      // Initialize the map
+      console.log('🗺️ Creating map instance...');
+      const map = window.L.map('mumbai-crime-map').setView(mumbaiCenter, 11);
+      console.log('✅ Map instance created');
+
+      // Add OpenStreetMap tiles
+      window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '© OpenStreetMap contributors'
+      }).addTo(map);
+      console.log('✅ Map tiles added');
+
+      // Store map reference for later use
+      window.mumbaiCrimeMap = map;
+      console.log('✅ Map reference stored globally');
+
+      // Add crime markers after map is ready
+      console.log('⏰ Scheduling marker addition in 1 second...');
+      setTimeout(() => {
+        console.log('🎯 Timeout reached, adding crime markers...');
+        addCrimeMarkersToLeafletMap(map);
+      }, 1000);
+
+      console.log('✅ Leaflet Map initialized successfully');
+    } catch (error) {
+      console.error('❌ Error creating Leaflet Map:', error);
+      console.error('Error details:', error.message);
+      console.error('Stack trace:', error.stack);
+    }
+  };
+
+  const addCrimeMarkersToLeafletMap = (map) => {
+    if (!mumbaiHeatmapData || !map) {
+      console.log('⚠️ Cannot add markers: missing data or map');
+      return;
+    }
+
+    try {
+      console.log(`🗺️ Adding ${mumbaiHeatmapData.heatmapData.length} crime markers to Leaflet map...`);
+      
+      // Clear existing markers
+      map.eachLayer((layer) => {
+        if (layer instanceof window.L.Marker) {
+          map.removeLayer(layer);
         }
       });
+      console.log('🗑️ Cleared existing markers');
+
+      // Add crime markers
+      let markersAdded = 0;
+      mumbaiHeatmapData.heatmapData.forEach((point, index) => {
+        const marker = createLeafletCrimeMarker(point, index);
+        if (marker) {
+          marker.addTo(map);
+          markersAdded++;
+        }
+      });
+
+      console.log(`✅ Successfully added ${markersAdded} crime markers to map`);
       
-      setHeatmapData(response.data.heatmapData);
-      console.log(`Loaded ${response.data.totalCrimes} crime reports for heatmap`);
+      // Show some statistics
+      const crimeStats = mumbaiHeatmapData.crimeStats;
+      console.log(`📊 Crime Statistics: ${crimeStats.totalCrimes} total crimes, ${crimeStats.criticalCrimes} critical, ${crimeStats.highCrimes} high severity`);
+      
     } catch (error) {
-      console.error('Error loading heatmap data:', error);
-      window.alert('Failed to load heatmap data. Please try again.');
+      console.error('❌ Error adding crime markers:', error);
+    }
+  };
+
+  const createLeafletCrimeMarker = (point, index) => {
+    try {
+      console.log(`🎯 Creating Leaflet marker ${index + 1}: ${point.area} (${point.latitude}, ${point.longitude}) - Density: ${point.crime_density}`);
+      
+      // Determine marker color based on crime density
+      let markerColor = '#90EE90'; // Safe - Green
+      if (point.crime_density >= 10) markerColor = '#8B0000'; // Critical - Dark Red
+      else if (point.crime_density >= 7) markerColor = '#DC143C'; // High - Red
+      else if (point.crime_density >= 4) markerColor = '#FF8C00'; // Medium - Orange
+      else if (point.crime_density >= 2) markerColor = '#FFD700'; // Low - Yellow
+
+      console.log(`🎨 Marker color: ${markerColor} for density ${point.crime_density}`);
+
+      // Create custom marker icon
+      const icon = window.L.divIcon({
+        className: 'custom-crime-marker',
+        html: `
+          <div style="
+            background-color: ${markerColor};
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            border: 2px solid white;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-size: 10px;
+            font-weight: bold;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+          ">
+            ${point.crime_density}
+          </div>
+        `,
+        iconSize: [24, 24],
+        iconAnchor: [12, 12]
+      });
+
+      console.log(`✅ Leaflet icon created for marker ${index + 1}`);
+      
+      const marker = window.L.marker([point.latitude, point.longitude], { icon: icon });
+      console.log(`✅ Leaflet marker object created for ${point.area}`);
+
+      // Add click event with crime details
+      marker.on('click', () => {
+        console.log(`🖱️ Marker clicked: ${point.area}`);
+        showCrimeDetails(point);
+      });
+
+      return marker;
+    } catch (error) {
+      console.error(`❌ Error creating Leaflet marker ${index + 1} for ${point.area}:`, error);
+      return null;
+    }
+  };
+
+  const showCrimeDetails = (point) => {
+    const details = `
+      <div style="padding: 10px; max-width: 250px;">
+        <h4 style="margin: 0 0 10px 0; color: #2c3e50;">${point.area}</h4>
+        <p style="margin: 5px 0;"><strong>Crime Density:</strong> ${point.crime_density}</p>
+        <p style="margin: 5px 0;"><strong>Safety Score:</strong> ${point.safety_score}/100</p>
+        <p style="margin: 5px 0;"><strong>Dominant Crime:</strong> ${point.dominant_crime_type.replace('_', ' ')}</p>
+        <p style="margin: 5px 0;"><strong>Coordinates:</strong> ${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)}</p>
+      </div>
+    `;
+    
+    // Create and show info bubble
+    if (window.mumbaiCrimeMap) {
+      const bubble = new window.H.ui.InfoBubble(
+        { lat: point.latitude, lng: point.longitude },
+        { content: details }
+      );
+      window.mumbaiCrimeMap.getUi().addBubble(bubble);
+    }
+  };
+
+  const updateMapMarkers = () => {
+    console.log('🔄 Updating crime markers...');
+    console.log('Map instance:', !!window.mumbaiCrimeMap);
+    console.log('Heatmap data:', !!mumbaiHeatmapData);
+    
+    if (!mumbaiHeatmapData) {
+      console.log('⚠️ No heatmap data available. Loading data first...');
+      loadHeatmapData();
+      return;
+    }
+    
+    if (!window.mumbaiCrimeMap) {
+      console.log('⚠️ Map not initialized. Initializing map first...');
+      initializeLeafletMap();
+      return;
+    }
+    
+    console.log('✅ Both map and data available. Updating markers...');
+    addCrimeMarkersToLeafletMap(window.mumbaiCrimeMap);
+  };
+
+  // Route display functions
+  const displayRouteOnMap = () => {
+    console.log('🗺️ displayRouteOnMap called');
+    console.log('Map available:', !!window.mumbaiCrimeMap);
+    console.log('Route polyline available:', !!routePolyline);
+    console.log('Route markers available:', !!routeMarkers);
+    console.log('Route polyline data:', routePolyline);
+    console.log('Route markers data:', routeMarkers);
+    
+    if (!window.mumbaiCrimeMap) {
+      console.log('❌ Cannot display route: map not available');
+      return;
+    }
+    
+    if (!routePolyline || !Array.isArray(routePolyline) || routePolyline.length === 0) {
+      console.log('❌ Cannot display route: invalid polyline data');
+      console.log('Polyline type:', typeof routePolyline);
+      console.log('Polyline length:', routePolyline?.length);
+      return;
+    }
+    
+    if (!routeMarkers || !Array.isArray(routeMarkers) || routeMarkers.length === 0) {
+      console.log('❌ Cannot display route: invalid markers data');
+      console.log('Markers type:', typeof routeMarkers);
+      console.log('Markers length:', routeMarkers?.length);
+      return;
+    }
+
+    try {
+      console.log('🗺️ Displaying route on map...');
+      console.log('Polyline points:', routePolyline.length);
+      console.log('First polyline point:', routePolyline[0]);
+      console.log('Last polyline point:', routePolyline[routePolyline.length - 1]);
+      
+      // Clear existing route
+      if (window.routePolylineLayer) {
+        window.mumbaiCrimeMap.removeLayer(window.routePolylineLayer);
+        console.log('🗑️ Cleared existing polyline layer');
+      }
+      if (window.routeMarkersLayer) {
+        window.mumbaiCrimeMap.removeLayer(window.routeMarkersLayer);
+        console.log('🗑️ Cleared existing markers layer');
+      }
+
+      // Hide crime markers for better route visibility
+      if (window.crimeMarkersLayer) {
+        window.mumbaiCrimeMap.removeLayer(window.crimeMarkersLayer);
+        console.log('🔍 Crime markers hidden for route visibility');
+      }
+
+      // Create route polyline
+      console.log('🛣️ Creating polyline with', routePolyline.length, 'points');
+      window.routePolylineLayer = window.L.polyline(routePolyline, {
+        color: '#2E86AB',
+        weight: 6,
+        opacity: 0.9,
+        smoothFactor: 1
+      }).addTo(window.mumbaiCrimeMap);
+      console.log('✅ Polyline layer created and added to map');
+
+      // Create route markers
+      console.log('📍 Creating route markers:', routeMarkers.length);
+      window.routeMarkersLayer = window.L.layerGroup();
+      
+      routeMarkers.forEach((marker, index) => {
+        console.log(`📍 Creating marker ${index + 1}:`, marker);
+        
+        const icon = window.L.divIcon({
+          className: 'route-marker',
+          html: `
+            <div style="
+              background-color: ${marker.type === 'start' ? '#27ae60' : '#e74c3c'};
+              width: 24px;
+              height: 24px;
+              border-radius: 50%;
+              border: 4px solid white;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              color: white;
+              font-size: 14px;
+              font-weight: bold;
+              box-shadow: 0 3px 8px rgba(0,0,0,0.4);
+            ">
+              ${marker.type === 'start' ? 'S' : 'E'}
+            </div>
+          `,
+          iconSize: [24, 24],
+          iconAnchor: [12, 12]
+        });
+
+        const routeMarker = window.L.marker([marker.lat, marker.lng], { icon: icon });
+        routeMarker.bindPopup(`<strong>${marker.label}</strong><br>${marker.lat.toFixed(6)}, ${marker.lng.toFixed(6)}`);
+        window.routeMarkersLayer.addLayer(routeMarker);
+        console.log(`✅ Marker ${index + 1} created and added to layer`);
+      });
+
+      window.routeMarkersLayer.addTo(window.mumbaiCrimeMap);
+      console.log('✅ Markers layer added to map');
+
+      // Fit map to show entire route
+      const group = new window.L.featureGroup([window.routePolylineLayer, window.routeMarkersLayer]);
+      const bounds = group.getBounds();
+      console.log('🗺️ Route bounds:', bounds);
+      window.mumbaiCrimeMap.fitBounds(bounds.pad(0.1));
+      console.log('✅ Map fitted to route bounds');
+
+      console.log('✅ Route displayed on map successfully (crime markers hidden)');
+    } catch (error) {
+      console.error('❌ Error displaying route on map:', error);
+      console.error('Error details:', error.message);
+      console.error('Stack trace:', error.stack);
+    }
+  };
+
+  const clearRouteFromMap = () => {
+    if (window.mumbaiCrimeMap) {
+      if (window.routePolylineLayer) {
+        window.mumbaiCrimeMap.removeLayer(window.routePolylineLayer);
+        window.routePolylineLayer = null;
+      }
+      if (window.routeMarkersLayer) {
+        window.mumbaiCrimeMap.removeLayer(window.routeMarkersLayer);
+        window.routeMarkersLayer = null;
+      }
+      
+      // Restore crime markers when route is cleared
+      if (window.crimeMarkersLayer && mumbaiHeatmapData && mumbaiHeatmapData.length > 0) {
+        window.mumbaiCrimeMap.addLayer(window.crimeMarkersLayer);
+        console.log('🔍 Crime markers restored after route cleared');
+      }
+      
+      console.log('🗑️ Route cleared from map');
+    }
+  };
+
+  // Handle danger zone alerts
+  const handleDangerZoneAlert = (data) => {
+    if (data.success && data.notifications) {
+      console.log(`🚨 Received ${data.notifications.length} danger zone alerts`);
+      
+      // Add notifications to state
+      setDangerZoneAlerts(prev => [...data.notifications, ...prev.slice(0, 9)]);
+      
+      // Show browser notification for each alert
+      data.notifications.forEach(notification => {
+        if (Notification.permission === 'granted') {
+          new Notification(notification.title, {
+            body: notification.message,
+            icon: '/favicon.ico',
+            tag: `danger-zone-${notification.details.zoneId}`,
+            requireInteraction: true
+          });
+        } else if (Notification.permission !== 'denied') {
+          Notification.requestPermission().then(permission => {
+            if (permission === 'granted') {
+              new Notification(notification.title, {
+                body: notification.message,
+                icon: '/favicon.ico',
+                tag: `danger-zone-${notification.details.zoneId}`,
+                requireInteraction: true
+              });
+            }
+          });
+        }
+      });
     }
   };
 
@@ -528,6 +943,368 @@ function App() {
     } finally {
       setHereLoading(false);
     }
+  };
+
+  // Polyline decoding function (from HERE API)
+  const decodePolyline = (polyline) => {
+    console.log('🔍 Decoding polyline:', polyline.substring(0, 50) + '...');
+    const points = [];
+    let index = 0;
+    let lat = 0;
+    let lng = 0;
+    
+    try {
+      while (index < polyline.length) {
+        let b, shift = 0, result = 0;
+        do {
+          b = polyline.charCodeAt(index++) - 63;
+          result |= (b & 0x1f) << shift;
+          shift += 5;
+        } while (b >= 0x20);
+        const dlat = ((result & 1) ? ~(result >> 1) : (result >> 1));
+        lat += dlat;
+        
+        shift = 0;
+        result = 0;
+        do {
+          b = polyline.charCodeAt(index++) - 63;
+          result |= (b & 0x1f) << shift;
+          shift += 5;
+        } while (b >= 0x20);
+        const dlng = ((result & 1) ? ~(result >> 1) : (result >> 1));
+        lng += dlng;
+        
+        points.push([lat / 1e5, lng / 1e5]);
+      }
+      
+      console.log(`✅ Polyline decoded successfully: ${points.length} points`);
+      console.log('📍 First few points:', points.slice(0, 3));
+      console.log('📍 Last few points:', points.slice(-3));
+      
+      return points;
+    } catch (error) {
+      console.error('❌ Error decoding polyline:', error);
+      console.error('❌ Polyline data:', polyline);
+      return [];
+    }
+  };
+
+  // Route Avoidance Functions
+  const calculateRouteWithAvoidance = async (startLat, startLng, endLat, endLng) => {
+    try {
+      setRouteLoading(true);
+      console.log('🛣️ Calculating route with crime avoidance...');
+      
+      // Get the safe route from HERE API
+      const route = await getSafeRoute(startLat, startLng, endLat, endLng);
+      console.log('🔍 Route received from API:', route);
+      
+      if (route) {
+        console.log('✅ HERE Route received:', route);
+        
+        // Decode polyline for map display
+        if (route.polyline) {
+          console.log('📍 Raw polyline from HERE API:', route.polyline);
+          const decodedPolyline = decodePolyline(route.polyline);
+          setRoutePolyline(decodedPolyline);
+          console.log('📍 Route polyline decoded:', decodedPolyline.length, 'points');
+          console.log('📍 First few polyline points:', decodedPolyline.slice(0, 3));
+        } else {
+          console.log('❌ No polyline data in route response, creating simple route line');
+          // Create a simple straight line between start and end points
+          const simpleRoute = [
+            [startLat, startLng],
+            [endLat, endLng]
+          ];
+          setRoutePolyline(simpleRoute);
+          console.log('📍 Simple route line created:', simpleRoute);
+        }
+        
+        // Create route markers for start and end points
+        console.log('📍 Creating markers with coordinates:', { startLat, startLng, endLat, endLng });
+        const markers = [
+          { lat: startLat, lng: startLng, type: 'start', label: 'Start' },
+          { lat: endLat, lng: endLng, type: 'end', label: 'End' }
+        ];
+        setRouteMarkers(markers);
+        console.log('📍 Route markers created:', markers);
+        
+        // Get crime data for avoidance suggestions
+        const response = await axios.get(`${API_BASE_URL}/crime/mumbai-heatmap`);
+        const crimeData = response.data.heatmapData;
+        
+        // Analyze route for crime hotspots
+        const suggestions = analyzeRouteForCrimeHotspots(route, crimeData);
+        setAvoidanceSuggestions(suggestions);
+        
+        // Create the route object with all necessary data
+        const routeWithSuggestions = {
+          ...route,
+          avoidanceSuggestions: suggestions
+        };
+        
+        // If route has low safety score, suggest alternatives
+        if (route.safetyScore < 70) {
+          const alternatives = await getAlternativeRoutes(startLat, startLng, endLat, endLng);
+          routeWithSuggestions.alternatives = alternatives;
+        }
+        
+        console.log('📋 Setting suggested route:', routeWithSuggestions);
+        setSuggestedRoute(routeWithSuggestions);
+        
+        // Display route on map
+        setTimeout(() => {
+          displayRouteOnMap();
+        }, 500); // Small delay to ensure state is updated
+        
+        console.log('✅ Route calculated with avoidance suggestions');
+        return routeWithSuggestions;
+      }
+      
+      console.log('❌ No route received from API');
+      return null;
+    } catch (error) {
+      console.error('❌ Error calculating route with avoidance:', error);
+      return null;
+    } finally {
+      setRouteLoading(false);
+    }
+  };
+
+  const analyzeRouteForCrimeHotspots = (route, crimeData) => {
+    const suggestions = [];
+    
+    // This is a simplified analysis - in a real implementation, you'd decode the polyline
+    // and check each point against crime data
+    if (route.safetyScore < 50) {
+      suggestions.push({
+        type: 'high_risk',
+        message: 'Route passes through high-crime areas',
+        recommendation: 'Consider alternative route or travel during daylight hours'
+      });
+    } else if (route.safetyScore < 70) {
+      suggestions.push({
+        type: 'medium_risk',
+        message: 'Route has some crime-prone sections',
+        recommendation: 'Stay alert and avoid isolated areas'
+      });
+    }
+    
+    // Add time-based suggestions
+    const currentHour = new Date().getHours();
+    if (currentHour >= 22 || currentHour <= 5) {
+      suggestions.push({
+        type: 'time_risk',
+        message: 'Traveling during night hours',
+        recommendation: 'Consider using well-lit main roads and avoid shortcuts'
+      });
+    }
+    
+    return suggestions;
+  };
+
+  const getAlternativeRoutes = async (startLat, startLng, endLat, endLng) => {
+    // This would typically call the HERE API with different routing options
+    // For now, we'll return a mock alternative
+    return [{
+      distance: 0,
+      duration: 0,
+      safetyScore: 85,
+      description: 'Alternative route via main roads'
+    }];
+  };
+
+  const startRoutePlanning = () => {
+    setRoutePlanning(true);
+    setSuggestedRoute(null);
+    setAvoidanceSuggestions([]);
+  };
+
+  const cancelRoutePlanning = () => {
+    setRoutePlanning(false);
+    setStartLocation('');
+    setEndLocation('');
+    setSuggestedRoute(null);
+    setAvoidanceSuggestions([]);
+  };
+
+  const planRoute = async () => {
+    if (!startLocation || !endLocation) {
+      alert('Please enter both start and end locations');
+      return;
+    }
+    
+    try {
+      // Get coordinates for start and end locations
+      let startCoords, endCoords;
+      
+      // Handle start location
+      if (startLocation === 'Current Location' && currentLocation) {
+        startCoords = { lat: currentLocation.latitude, lng: currentLocation.longitude };
+      } else {
+        startCoords = getLocationCoordinates(startLocation);
+      }
+      
+      // Handle end location
+      endCoords = getLocationCoordinates(endLocation);
+      
+      // Fallback to Mumbai center if no specific location found
+      if (!startCoords) {
+        startCoords = { lat: 19.0760, lng: 72.8777 }; // Mumbai center
+        console.log(`📍 Using Mumbai center as start location: ${startLocation}`);
+      }
+      
+      if (!endCoords) {
+        endCoords = { lat: 19.0760, lng: 72.8777 }; // Mumbai center
+        console.log(`📍 Using Mumbai center as end location: ${endLocation}`);
+        
+        // Show helpful message but still proceed
+        const availableLocations = [
+          'Mumbai Airport', 'Gateway of India', 'Marine Drive', 'IIT Bombay',
+          'Phoenix Mills', 'Bandra Station', 'Andheri', 'BKC', 'Juhu Beach',
+          'Powai Lake', 'Taj Hotel', 'Apollo Hospital', 'Thane', 'Navi Mumbai'
+        ].join(', ');
+        
+        alert(`Could not find "${endLocation}". Using Mumbai center instead.\n\nFor better results, try these popular locations:\n${availableLocations}\n\nOr use shorter names like: Airport, Gateway, IIT, Phoenix, Bandra, Andheri, etc.`);
+      }
+      
+      const route = await calculateRouteWithAvoidance(
+        startCoords.lat, 
+        startCoords.lng, 
+        endCoords.lat, 
+        endCoords.lng
+      );
+      
+      if (route) {
+        console.log('✅ Route planning completed successfully:', route);
+        // Close the modal after successful route planning
+        setRoutePlanning(false);
+      } else {
+        console.log('❌ Route planning failed');
+        alert('Failed to plan route. Please try again.');
+      }
+    } catch (error) {
+      console.error('❌ Error planning route:', error);
+      alert('Failed to plan route. Please try again.');
+    }
+  };
+
+  const getLocationCoordinates = (locationName) => {
+    // Popular Mumbai locations with coordinates
+    const mumbaiLocations = {
+      // Airports
+      'mumbai airport': { lat: 19.0896, lng: 72.8656 },
+      'csmia': { lat: 19.0896, lng: 72.8656 },
+      'airport': { lat: 19.0896, lng: 72.8656 },
+      'chhatrapati shivaji maharaj international airport': { lat: 19.0896, lng: 72.8656 },
+      
+      // Landmarks
+      'gateway of india': { lat: 18.9220, lng: 72.8347 },
+      'gateway': { lat: 18.9220, lng: 72.8347 },
+      'marine drive': { lat: 18.9440, lng: 72.8230 },
+      'juhu beach': { lat: 19.1077, lng: 72.8263 },
+      'juhu': { lat: 19.1077, lng: 72.8263 },
+      'powai lake': { lat: 19.1176, lng: 72.9060 },
+      'powai': { lat: 19.1176, lng: 72.9060 },
+      
+      // Business Districts
+      'bandra kurla complex': { lat: 19.0662, lng: 72.8646 },
+      'bkc': { lat: 19.0662, lng: 72.8646 },
+      'bandra kurla': { lat: 19.0662, lng: 72.8646 },
+      
+      // Railway Stations
+      'andheri station': { lat: 19.1136, lng: 72.8697 },
+      'andheri': { lat: 19.1136, lng: 72.8697 },
+      'bandra station': { lat: 19.0544, lng: 72.8406 },
+      'bandra': { lat: 19.0544, lng: 72.8406 },
+      'churchgate station': { lat: 18.9339, lng: 72.8258 },
+      'churchgate': { lat: 18.9339, lng: 72.8258 },
+      'cst station': { lat: 18.9398, lng: 72.8354 },
+      'cst': { lat: 18.9398, lng: 72.8354 },
+      'mumbai central': { lat: 18.9700, lng: 72.8200 },
+      'central': { lat: 18.9700, lng: 72.8200 },
+      
+      // Shopping Malls
+      'phoenix mills': { lat: 19.0200, lng: 72.8300 },
+      'phoenix': { lat: 19.0200, lng: 72.8300 },
+      'inorbit mall': { lat: 19.0400, lng: 72.8600 },
+      'inorbit': { lat: 19.0400, lng: 72.8600 },
+      'oberoi mall': { lat: 19.0700, lng: 72.8800 },
+      'oberoi': { lat: 19.0700, lng: 72.8800 },
+      'r city mall': { lat: 19.0500, lng: 72.8500 },
+      'r city': { lat: 19.0500, lng: 72.8500 },
+      'infiniti mall': { lat: 19.0600, lng: 72.8600 },
+      'infiniti': { lat: 19.0600, lng: 72.8600 },
+      'crossroads mall': { lat: 19.1000, lng: 72.9100 },
+      'crossroads': { lat: 19.1000, lng: 72.9100 },
+      
+      // Educational Institutions
+      'iit bombay': { lat: 19.1339, lng: 72.9137 },
+      'iit': { lat: 19.1339, lng: 72.9137 },
+      'mumbai university': { lat: 19.0200, lng: 72.8500 },
+      'university': { lat: 19.0200, lng: 72.8500 },
+      'tiss mumbai': { lat: 19.0500, lng: 72.8100 },
+      'tiss': { lat: 19.0500, lng: 72.8100 },
+      'sp jain institute': { lat: 19.0500, lng: 72.8200 },
+      'sp jain': { lat: 19.0500, lng: 72.8200 },
+      
+      // Hospitals
+      'nanavati hospital': { lat: 19.0600, lng: 72.8400 },
+      'nanavati': { lat: 19.0600, lng: 72.8400 },
+      'apollo hospital': { lat: 19.0900, lng: 72.8700 },
+      'apollo': { lat: 19.0900, lng: 72.8700 },
+      'fortis hospital': { lat: 19.0800, lng: 72.8600 },
+      'fortis': { lat: 19.0800, lng: 72.8600 },
+      'wockhardt hospital': { lat: 19.0700, lng: 72.8500 },
+      'wockhardt': { lat: 19.0700, lng: 72.8500 },
+      
+      // Hotels
+      'taj hotel': { lat: 18.9200, lng: 72.8300 },
+      'taj': { lat: 18.9200, lng: 72.8300 },
+      'leela hotel': { lat: 19.1000, lng: 72.8500 },
+      'leela': { lat: 19.1000, lng: 72.8500 },
+      'four seasons hotel': { lat: 19.1000, lng: 72.8300 },
+      'four seasons': { lat: 19.1000, lng: 72.8300 },
+      'st regis hotel': { lat: 19.1000, lng: 72.8400 },
+      'st regis': { lat: 19.1000, lng: 72.8400 },
+      
+      // Areas/Neighborhoods
+      'goregaon': { lat: 19.1500, lng: 72.8500 },
+      'malad': { lat: 19.1900, lng: 72.8500 },
+      'borivali': { lat: 19.2300, lng: 72.8600 },
+      'dadar': { lat: 19.0200, lng: 72.8500 },
+      'santacruz': { lat: 19.0800, lng: 72.8400 },
+      'vile parle': { lat: 19.1000, lng: 72.8500 },
+      'kurla': { lat: 19.0700, lng: 72.8900 },
+      'ghatkopar': { lat: 19.0800, lng: 72.9100 },
+      'chembur': { lat: 19.0500, lng: 72.9000 },
+      'thane': { lat: 19.2183, lng: 72.9781 },
+      'navi mumbai': { lat: 19.0330, lng: 73.0297 },
+      
+      // Default Mumbai center
+      'mumbai': { lat: 19.0760, lng: 72.8777 },
+      'mumbai center': { lat: 19.0760, lng: 72.8777 },
+      'bombay': { lat: 19.0760, lng: 72.8777 }
+    };
+    
+    const normalizedLocation = locationName.toLowerCase().trim();
+    
+    // Try exact match first
+    if (mumbaiLocations[normalizedLocation]) {
+      return mumbaiLocations[normalizedLocation];
+    }
+    
+    // Try partial matching for more flexibility
+    for (const [key, coords] of Object.entries(mumbaiLocations)) {
+      if (key.includes(normalizedLocation) || normalizedLocation.includes(key)) {
+        console.log(`📍 Location matched: "${locationName}" -> "${key}"`);
+        return coords;
+      }
+    }
+    
+    // If no match found, return null
+    console.log(`❌ No coordinates found for: "${locationName}"`);
+    return null;
   };
   
   // Live Location Sharing Functions
@@ -883,8 +1660,8 @@ function App() {
           onClick={isTracking ? createGeofence : startTracking}
         >
           {isTracking ? '🚧 Create Geofence' : '📍 Enable Location Tracking'}
-        </button>
-        
+      </button>
+      
         <button className="btn btn-secondary" onClick={loadGeofences}>
           🔄 Refresh List
         </button>
@@ -899,9 +1676,9 @@ function App() {
         </div>
         
         {geofences.length > 0 ? (
-          <div className="geofence-list">
-            {geofences.map(geofence => (
-              <div key={geofence.id} className="geofence-item">
+      <div className="geofence-list">
+        {geofences.map(geofence => (
+          <div key={geofence.id} className="geofence-item">
                 <div className="geofence-header">
                   <div className="geofence-icon">📍</div>
                   <div className="geofence-info">
@@ -915,8 +1692,8 @@ function App() {
                     </p>
                   </div>
                 </div>
-              </div>
-            ))}
+          </div>
+        ))}
           </div>
         ) : (
           <div className="empty-geofences">
@@ -962,98 +1739,428 @@ function App() {
     </div>
   );
 
-  const HeatmapTab = () => (
+
+  const HeatmapTab = () => {
+    // Test if JavaScript is working
+    console.log('🗺️ HeatmapTab component rendered');
+    
+    return (
     <div className="heatmap">
       <div className="heatmap-header">
-        <h2>Crime Heatmap</h2>
+          <h2>🏙️ Crime Heatmap</h2>
+          <p>Interactive crime data visualization powered by HERE Maps</p>
         <div className="heatmap-controls">
-          <button className="btn btn-primary" onClick={loadHeatmapData}>
-            🔄 Load Heatmap Data
+            <button className="btn btn-primary" onClick={() => {
+              console.log('🗺️ Load Nearby Heatmap button clicked!');
+              loadHeatmapData();
+            }}>
+              🗺️ Load Nearby Heatmap
           </button>
+            {mumbaiHeatmapData && (
           <span className="heatmap-info">
-            {heatmapData.length > 0 ? `${heatmapData.length} incidents found` : 'No data loaded'}
+                {mumbaiHeatmapData.heatmapData.length} crime zones, {mumbaiHeatmapData.crimeStats.totalCrimes} total crimes
           </span>
+            )}
         </div>
       </div>
 
-      {currentLocation && (
-        <div className="location-context">
-          <h3>📍 Current Location Context</h3>
-          <p>Lat: {currentLocation.latitude.toFixed(6)}</p>
-          <p>Lng: {currentLocation.longitude.toFixed(6)}</p>
-          <p>Searching within 5km radius</p>
+      {mumbaiHeatmapData ? (
+        <div className="mumbai-heatmap-content">
+          {/* Statistics Cards */}
+          <div className="mumbai-stats-grid">
+            <div className="stat-card">
+              <div className="stat-number">{mumbaiHeatmapData.crimeStats.totalCrimes}</div>
+              <div className="stat-label">Total Crimes</div>
         </div>
-      )}
-
-      {heatmapData.length > 0 ? (
-        <div className="heatmap-container">
-          <div className="heatmap-legend">
-            <h3>Crime Density Legend</h3>
-            <div className="legend-items">
-              <div className="legend-item">
-                <div className="legend-color high"></div>
-                <span>High Severity (3+ incidents)</span>
-              </div>
-              <div className="legend-item">
-                <div className="legend-color medium"></div>
-                <span>Medium Severity (2 incidents)</span>
-              </div>
-              <div className="legend-item">
-                <div className="legend-color low"></div>
-                <span>Low Severity (1 incident)</span>
-              </div>
+            <div className="stat-card">
+              <div className="stat-number">{mumbaiHeatmapData.crimeStats.criticalCrimes}</div>
+              <div className="stat-label">Critical</div>
+            </div>
+            <div className="stat-card">
+              <div className="stat-number">{mumbaiHeatmapData.crimeStats.highCrimes}</div>
+              <div className="stat-label">High Severity</div>
+            </div>
+            <div className="stat-card">
+              <div className="stat-number">{mumbaiHeatmapData.crimeStats.mediumCrimes}</div>
+              <div className="stat-label">Medium</div>
+            </div>
+            <div className="stat-card">
+              <div className="stat-number">{mumbaiHeatmapData.crimeStats.lowCrimes}</div>
+              <div className="stat-label">Low Severity</div>
+            </div>
+            <div className="stat-card">
+              <div className="stat-number">{Math.round(mumbaiHeatmapData.crimeStats.avgSafetyScore)}</div>
+              <div className="stat-label">Avg Safety Score</div>
             </div>
           </div>
 
-          <div className="heatmap-grid">
-            {heatmapData.map((crime, index) => (
-              <div 
-                key={index} 
-                className={`heatmap-point ${crime.weight === 3 ? 'high' : crime.weight === 2 ? 'medium' : 'low'}`}
-                title={`${crime.crimeType} - ${new Date(crime.timestamp).toLocaleDateString()}`}
-              >
-                <div className="point-content">
-                  <span className="crime-type">{crime.crimeType}</span>
-                  <span className="crime-date">{new Date(crime.timestamp).toLocaleDateString()}</span>
-                </div>
+          {/* HERE Maps Heatmap */}
+          <div className="mumbai-heatmap-map">
+            <h3>Interactive Crime Map</h3>
+          <div className="heatmap-legend">
+              <div className="legend-item">
+                     <div className="legend-color safe"></div>
+                     <span>Safe (0-1 crimes)</span>
+                   </div>
+                   <div className="legend-item">
+                     <div className="legend-color low"></div>
+                     <span>Low Risk (2-3 crimes)</span>
               </div>
-            ))}
+              <div className="legend-item">
+                <div className="legend-color medium"></div>
+                     <span>Medium Risk (4-6 crimes)</span>
+              </div>
+              <div className="legend-item">
+                     <div className="legend-color high"></div>
+                     <span>High Risk (7-10 crimes)</span>
+              </div>
+                   <div className="legend-item">
+                     <div className="legend-color critical"></div>
+                     <span>Critical (10+ crimes)</span>
+            </div>
           </div>
 
-          <div className="heatmap-stats">
-            <h3>Crime Statistics</h3>
-            <div className="stats-grid">
-              <div className="stat-item">
-                <span className="stat-number">{heatmapData.filter(c => c.weight === 3).length}</span>
-                <span className="stat-label">High Severity</span>
+            <div className="here-map-container">
+              <div id="mumbai-crime-map" className="crime-map" style={{width: '100%', height: '500px', border: '2px solid #ccc'}}>
+                <div className="map-loading">
+                  <div className="loading-spinner"></div>
+                  <p>Loading Mumbai Crime Map...</p>
+                </div>
               </div>
-              <div className="stat-item">
-                <span className="stat-number">{heatmapData.filter(c => c.weight === 2).length}</span>
-                <span className="stat-label">Medium Severity</span>
+          </div>
+
+            <div className="map-controls">
+                 <button className="btn btn-secondary" onClick={() => {
+                   console.log('🗺️ Initialize Map button clicked!');
+                   initializeLeafletMap();
+                 }}>
+                   🗺️ Initialize Map
+                 </button>
+              <button className="btn btn-secondary" onClick={() => {
+                console.log('📍 Update Crime Markers button clicked!');
+                updateMapMarkers();
+              }}>
+                📍 Update Crime Markers
+              </button>
+              <button className="btn btn-primary" onClick={() => {
+                console.log('🔄 Refresh Data button clicked!');
+                loadHeatmapData();
+              }}>
+                🔄 Refresh Data
+              </button>
+              
+              <button className="btn btn-success" onClick={startRoutePlanning}>
+                🛣️ Plan Safe Route
+              </button>
+              
+              
               </div>
-              <div className="stat-item">
-                <span className="stat-number">{heatmapData.filter(c => c.weight === 1).length}</span>
-                <span className="stat-label">Low Severity</span>
               </div>
-              <div className="stat-item">
-                <span className="stat-number">{heatmapData.length}</span>
-                <span className="stat-label">Total Incidents</span>
+
+          {/* Route Planning Modal */}
+          {routePlanning && (
+            <div className="route-planning-modal">
+              <div className="route-planning-content">
+                <h3>🛣️ Plan Safe Route</h3>
+                <p>Get route suggestions that avoid crime-prone areas</p>
+                
+                <div className="route-inputs">
+                  <div className="input-group">
+                    <label>Start Location:</label>
+                    <input
+                      key="start-location-input"
+                      type="text"
+                      value={startLocation}
+                      onChange={(e) => setStartLocation(e.target.value)}
+                      placeholder="Enter start address or use current location"
+                      autoComplete="off"
+                    />
+                    <button 
+                      className="btn btn-sm btn-outline"
+                      onClick={() => setStartLocation('Current Location')}
+                    >
+                      📍 Use Current
+                    </button>
               </div>
+                  
+                  <div className="input-group">
+                    <label>End Location:</label>
+                    <input
+                      key="end-location-input"
+                      type="text"
+                      value={endLocation}
+                      onChange={(e) => setEndLocation(e.target.value)}
+                      placeholder="e.g., Mumbai Airport, Gateway of India, IIT Bombay"
+                      autoComplete="off"
+                    />
+                    <div className="location-suggestions">
+                      <small>💡 Try: Mumbai Airport, Gateway of India, Marine Drive, IIT Bombay, Phoenix Mills, Bandra Station</small>
+              </div>
+            </div>
+          </div>
+                
+                <div className="route-actions">
+          <button 
+            className="btn btn-primary" 
+                    onClick={planRoute}
+                    disabled={routeLoading}
+          >
+                    {routeLoading ? '🔄 Planning...' : '🗺️ Plan Route'}
+                  </button>
+                  <button className="btn btn-secondary" onClick={cancelRoutePlanning}>
+                    Cancel
+          </button>
+                </div>
+              </div>
+        </div>
+      )}
+
+          {/* Route Suggestions */}
+                 {suggestedRoute && (
+                   <div className="route-suggestions">
+                     <div className="route-suggestions-header">
+                       <h3>🛣️ Route Suggestions</h3>
+                       <div className="route-actions">
+          <button 
+                           className="btn btn-sm btn-primary" 
+                           onClick={() => {
+                             console.log('🗺️ Show on Map button clicked');
+                             displayRouteOnMap();
+                           }}
+                           disabled={!routePolyline || !routeMarkers}
+                           title={`Polyline: ${!!routePolyline}, Markers: ${!!routeMarkers}, Map: ${!!window.mumbaiCrimeMap}`}
+                         >
+                           🗺️ Show on Map
+          </button>
+                         
+          <button 
+                           className="btn btn-sm btn-info" 
+                           onClick={() => {
+                             console.log('🗺️ Opening HERE Map for route display');
+                             if (routeMarkers && routeMarkers.length >= 2) {
+                               const startLat = routeMarkers[0].lat;
+                               const startLng = routeMarkers[0].lng;
+                               const endLat = routeMarkers[1].lat;
+                               const endLng = routeMarkers[1].lng;
+                               // Use HERE Maps routing URL with proper format
+                               const hereMapUrl = `https://wego.here.com/directions/mix/${startLat},${startLng}/${endLat},${endLng}`;
+                               window.open(hereMapUrl, '_blank');
+                             }
+                           }}
+                         >
+                           🗺️ Open HERE Map
+          </button>
+                         
+        </div>
+      </div>
+
+
+              <div className="route-summary">
+                <div className="route-stat">
+                  <span className="stat-label">Distance:</span>
+                  <span className="stat-value">{(suggestedRoute.distance / 1000).toFixed(2)} km</span>
+                </div>
+                <div className="route-stat">
+                  <span className="stat-label">Debug:</span>
+                  <span className="stat-value" style={{fontSize: '10px'}}>
+                    P:{!!routePolyline} M:{!!routeMarkers} Map:{!!window.mumbaiCrimeMap}
+                </span>
+            </div>
+                <div className="route-stat">
+                  <span className="stat-label">Duration:</span>
+                  <span className="stat-value">{Math.round(suggestedRoute.duration / 60)} min</span>
+          </div>
+                <div className="route-stat">
+                  <span className="stat-label">Safety Score:</span>
+                  <span className={`stat-value safety-score ${suggestedRoute.safetyScore >= 70 ? 'safe' : suggestedRoute.safetyScore >= 50 ? 'medium' : 'high-risk'}`}>
+                    {suggestedRoute.safetyScore}/100
+                  </span>
+                </div>
+              </div>
+              
+              {suggestedRoute.avoidanceSuggestions && suggestedRoute.avoidanceSuggestions.length > 0 && (
+                <div className="avoidance-suggestions">
+                  <h4>⚠️ Safety Recommendations:</h4>
+                  {suggestedRoute.avoidanceSuggestions.map((suggestion, index) => (
+                    <div key={index} className={`suggestion ${suggestion.type}`}>
+                      <div className="suggestion-message">{suggestion.message}</div>
+                      <div className="suggestion-recommendation">{suggestion.recommendation}</div>
+            </div>
+                  ))}
+          </div>
+        )}
+
+              {suggestedRoute.alternatives && suggestedRoute.alternatives.length > 0 && (
+                <div className="alternative-routes">
+                  <h4>🔄 Alternative Routes:</h4>
+                  {suggestedRoute.alternatives.map((alt, index) => (
+                    <div key={index} className="alternative-route">
+                      <div className="alt-description">{alt.description}</div>
+                      <div className="alt-safety">Safety Score: {alt.safetyScore}/100</div>
+                    </div>
+                  ))}
+                </div>
+            )}
+          </div>
+        )}
+
+          {/* Area Statistics */}
+          <div className="mumbai-area-stats">
+            <h3>Area-wise Statistics</h3>
+            <div className="area-stats-grid">
+              {mumbaiHeatmapData.areaStats.slice(0, 8).map((area, index) => {
+                const safetyClass = area.avg_safety_score >= 80 ? 'safe' : 
+                                   area.avg_safety_score >= 60 ? 'moderate' : 'risky';
+                
+                return (
+                  <div key={index} className="area-card">
+                    <div className="area-name">{area.area}</div>
+                    <div className="area-metrics">
+                      <div className="metric">
+                        <span className="metric-label">Total Crimes:</span>
+                        <span className="metric-value">{area.total_crimes}</span>
+              </div>
+                      <div className="metric">
+                        <span className="metric-label">Safety Score:</span>
+                        <span className="metric-value">{Math.round(area.avg_safety_score)}</span>
+              </div>
+                    </div>
+                    <div className={`safety-score ${safetyClass}`}>
+                      {safetyClass.toUpperCase()} RISK
+      </div>
+    </div>
+  );
+              })}
+            </div>
+          </div>
+
+          {/* Crime Type Breakdown */}
+          <div className="mumbai-crime-breakdown">
+            <h3>Crime Type Breakdown</h3>
+            <div className="crime-types-grid">
+              {mumbaiHeatmapData.crimeTypes.map((crime, index) => (
+                <div key={index} className="crime-type-card">
+                  <div className="crime-type-name">{crime.crime_type.replace('_', ' ')}</div>
+                  <div className="crime-type-count">{crime.count}</div>
+                </div>
+              ))}
             </div>
           </div>
         </div>
       ) : (
         <div className="no-data">
-          <div className="no-data-icon">🗺️</div>
+          <div className="no-data-icon">🏙️</div>
           <h3>No Heatmap Data</h3>
-          <p>Click "Load Heatmap Data" to view crime incidents in your area</p>
-          {!currentLocation && (
-            <p className="warning">⚠️ Enable location services first</p>
+          <p>Click "Load Nearby Heatmap" to view crime data for your area</p>
+        </div>
+      )}
+
+      {/* Push Notification Status Section */}
+      <div className="notification-status">
+        <h3>🔔 Push Notification Settings</h3>
+        <div className="notification-info">
+          <div className="status-indicator">
+            <span className={`status-dot ${Notification.permission === 'granted' ? 'enabled' : 'disabled'}`}></span>
+            <span className="status-text">
+              {Notification.permission === 'granted' ? 'Notifications Enabled' : 
+               Notification.permission === 'denied' ? 'Notifications Blocked' : 
+               'Notifications Not Enabled'}
+            </span>
+          </div>
+          {Notification.permission !== 'granted' && (
+            <button 
+              className="btn btn-primary"
+              onClick={() => {
+                Notification.requestPermission().then(permission => {
+                  if (permission === 'granted') {
+                    new Notification('SafeHER Notifications', {
+                      body: 'You will now receive danger zone alerts!',
+                      icon: '/favicon.ico'
+                    });
+                    // Force re-render to update status
+                    window.location.reload();
+                  } else {
+                    alert('Notifications were blocked. Please enable them in your browser settings.');
+                  }
+                });
+              }}
+            >
+              Enable Notifications
+            </button>
           )}
+        </div>
+        <div className="notification-description">
+          <p>Get real-time alerts when you're near high-crime areas based on our crime heatmap data.</p>
+        </div>
+      </div>
+
+      {/* Danger Zone Alerts Section */}
+      {dangerZoneAlerts.length > 0 && (
+        <div className="danger-zone-alerts">
+          <h3>🚨 Recent Danger Zone Alerts</h3>
+          <div className="alerts-list">
+            {dangerZoneAlerts.slice(0, 5).map((alert, index) => (
+              <div key={alert.details?.zoneId || index} className={`alert-card ${alert.details?.severity || 'medium'}`}>
+                <div className="alert-header">
+                  <span className="alert-icon">
+                    {alert.details?.severity === 'critical' ? '🚨' : 
+                     alert.details?.severity === 'high' ? '⚠️' : '⚠️'}
+                  </span>
+                  <span className="alert-severity">
+                    {alert.details?.severity?.toUpperCase() || 'MEDIUM'} RISK
+                  </span>
+                  <span className="alert-time">
+                    {new Date(alert.timestamp).toLocaleTimeString()}
+                  </span>
+                </div>
+                <div className="alert-message">{alert.message}</div>
+                {alert.details?.description && (
+                  <div className="alert-details">{alert.details.description}</div>
+                )}
+                {alert.details?.distance && (
+                  <div className="alert-distance">
+                    Distance: {alert.details.distance}m
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="alert-actions">
+            <button 
+              className="btn btn-secondary"
+              onClick={() => setDangerZoneAlerts([])}
+            >
+              Clear All Alerts
+            </button>
+            <button 
+              className="btn btn-primary"
+              onClick={() => {
+                // Test notification permission
+                if (Notification.permission === 'granted') {
+                  new Notification('Test Notification', {
+                    body: 'This is a test notification to verify push notifications are working!',
+                    icon: '/favicon.ico'
+                  });
+                } else if (Notification.permission !== 'denied') {
+                  Notification.requestPermission().then(permission => {
+                    if (permission === 'granted') {
+                      new Notification('Test Notification', {
+                        body: 'Push notifications are now enabled!',
+                        icon: '/favicon.ico'
+                      });
+                    }
+                  });
+                }
+              }}
+            >
+              Test Push Notification
+            </button>
+          </div>
         </div>
       )}
     </div>
   );
+  };
 
   // HERE API Tab removed - functionality integrated into other tabs
 
@@ -1063,30 +2170,30 @@ function App() {
         <h2>🚨 Emergency Contacts</h2>
         <p>Manage your emergency contacts for SOS alerts and live location sharing</p>
       </div>
-      
+
       <div className="emergency-controls">
-        <button 
-          className="btn btn-primary" 
+          <button 
+            className="btn btn-primary" 
           onClick={() => setShowAddContactModal(true)}
-        >
+          >
           ➕ Add Emergency Contact
-        </button>
-        
-        <button 
-          className="btn btn-secondary" 
+          </button>
+
+          <button 
+            className="btn btn-secondary" 
           onClick={loadEmergencyContacts}
         >
           🔄 Refresh Contacts
-        </button>
-      </div>
-      
+          </button>
+          </div>
+
       <div className="emergency-contacts-section">
         <div className="section-header">
           <h3>Your Emergency Contacts</h3>
           <span className="contact-count">
             {emergencyContacts.length} contact{emergencyContacts.length !== 1 ? 's' : ''}
           </span>
-        </div>
+      </div>
         
         {emergencyContacts.length > 0 ? (
           <div className="contacts-list">
@@ -1098,7 +2205,7 @@ function App() {
                     <h4 className="contact-name">{contact.name}</h4>
                     <p className="contact-phone">{contact.phone}</p>
                     <p className="contact-relationship">{contact.relationship}</p>
-                  </div>
+    </div>
                 </div>
                 
                 <div className="contact-actions">
@@ -1107,11 +2214,11 @@ function App() {
                     onClick={() => deleteEmergencyContact(contact.id)}
                   >
                     🗑️ Delete
-                  </button>
+          </button>
+        </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
         ) : (
           <div className="empty-contacts">
             <div className="empty-contacts-icon">📞</div>
@@ -1127,10 +2234,10 @@ function App() {
             </button>
           </div>
         )}
-      </div>
+            </div>
       
-    </div>
-  );
+      </div>
+    );
 
 
   if (!isLoggedIn) {

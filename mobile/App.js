@@ -29,7 +29,7 @@ Notifications.setNotificationHandler({
   }),
 });
 
-const API_BASE_URL = __DEV__ ? 'http://192.168.1.3:5000/api' : 'http://localhost:5000/api';
+const API_BASE_URL = __DEV__ ? 'http://192.168.1.9:5000/api' : 'http://localhost:5000/api';
 
 // Helper function to generate unique keys
 const generateUniqueKey = (prefix, index, item) => {
@@ -46,8 +46,10 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [nearbyDangerZones, setNearbyDangerZones] = useState([]);
   const [heatmapData, setHeatmapData] = useState([]);
+  const [mumbaiHeatmapData, setMumbaiHeatmapData] = useState(null);
   const [geofences, setGeofences] = useState([]);
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [dangerZoneNotifications, setDangerZoneNotifications] = useState([]);
   
   // Auto-SOS state for stationary detection in unsafe zones
   const [lastMovementLocation, setLastMovementLocation] = useState(null);
@@ -86,6 +88,15 @@ export default function App() {
     type: 'safe',
     radius: '100'
   });
+
+  // Route planning state
+  const [routePlanning, setRoutePlanning] = useState(false);
+  const [startLocation, setStartLocation] = useState('');
+  const [endLocation, setEndLocation] = useState('');
+  const [suggestedRoute, setSuggestedRoute] = useState(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [routePolyline, setRoutePolyline] = useState(null);
+  const [routeMarkers, setRouteMarkers] = useState([]);
   
   const geofenceTypes = [
     { label: 'Safe Zone', value: 'safe' },
@@ -275,6 +286,62 @@ export default function App() {
     }
   };
 
+  // Send danger zone push notification
+  const sendDangerZoneNotification = async (alert) => {
+    try {
+      console.log(`📱 MOBILE: Sending danger zone push notification`);
+      console.log(`📱 Zone: ${alert.zoneName} (${alert.severity} risk)`);
+      console.log(`📱 Distance: ${alert.distance}m`);
+      
+      // Create notification content based on severity
+      let title, body, sound;
+      switch (alert.severity) {
+        case 'critical':
+          title = '🚨 CRITICAL DANGER ZONE';
+          body = `You are near a critical risk area: ${alert.zoneName}. Stay alert and consider alternative routes.`;
+          sound = 'default'; // Use default sound for critical alerts
+          break;
+        case 'high':
+          title = '⚠️ HIGH RISK AREA';
+          body = `High crime area detected: ${alert.zoneName}. Exercise caution.`;
+          sound = 'default';
+          break;
+        case 'medium':
+          title = '⚠️ MEDIUM RISK AREA';
+          body = `Medium risk area: ${alert.zoneName}. Stay aware of your surroundings.`;
+          sound = 'default';
+          break;
+        default:
+          title = '⚠️ DANGER ZONE ALERT';
+          body = `You are near a danger zone: ${alert.zoneName}.`;
+          sound = 'default';
+      }
+      
+      // Schedule immediate notification
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: title,
+          body: body,
+          data: {
+            type: 'danger_zone',
+            severity: alert.severity,
+            zoneName: alert.zoneName,
+            distance: alert.distance,
+            description: alert.description
+          },
+          sound: sound,
+          priority: alert.severity === 'critical' ? Notifications.AndroidNotificationPriority.MAX : Notifications.AndroidNotificationPriority.HIGH
+        },
+        trigger: null, // Show immediately
+      });
+      
+      console.log(`✅ Danger zone notification sent successfully`);
+      
+    } catch (error) {
+      console.error('❌ Error sending danger zone notification:', error);
+    }
+  };
+
   const updateLocationOnServer = async (coords) => {
     try {
       console.log(`\n📡 MOBILE: Sending location update to backend`);
@@ -294,6 +361,29 @@ export default function App() {
       console.log(`📡 Geofence alerts: ${response.data.geofenceAlerts?.length || 0}`);
       
       setNearbyDangerZones(response.data.nearbyDangerZones);
+      
+      // Check for danger zone alerts in response
+      if (response.data.dangerZoneAlerts && response.data.dangerZoneAlerts.length > 0) {
+        console.log(`🚨 MOBILE: Danger zone alerts received from backend:`);
+        response.data.dangerZoneAlerts.forEach((alert, index) => {
+          console.log(`🚨 Danger Alert ${index + 1}: ${alert.zoneName} (${alert.severity} risk)`);
+          
+          // Show push notification
+          sendDangerZoneNotification(alert);
+          
+          // Add to notifications list
+          const notification = {
+            id: `${Date.now()}-${Math.random()}-${index}`,
+            message: `⚠️ ${alert.severity.toUpperCase()} RISK: ${alert.zoneName}`,
+            details: alert.description,
+            timestamp: new Date(),
+            type: 'danger_zone',
+            severity: alert.severity,
+            distance: alert.distance
+          };
+          setDangerZoneNotifications(prev => [notification, ...prev.slice(0, 9)]);
+        });
+      }
       
       // Check for geofence alerts in response
       if (response.data.geofenceAlerts && response.data.geofenceAlerts.length > 0) {
@@ -1323,6 +1413,120 @@ export default function App() {
     }
   };
 
+  const loadMumbaiHeatmapData = async () => {
+    try {
+      console.log(`🏙️ MOBILE: Loading Mumbai heatmap data...`);
+      
+      const response = await axios.get(`${API_BASE_URL}/crime/mumbai-heatmap`);
+      
+      setMumbaiHeatmapData(response.data);
+      console.log(`✅ MOBILE: Mumbai heatmap loaded: ${response.data.heatmapData?.length || 0} zones, ${response.data.crimeStats?.totalCrimes || 0} total crimes`);
+      
+    } catch (error) {
+      console.error('❌ MOBILE: Error loading Mumbai heatmap data:', error);
+      Alert.alert('Error', 'Failed to load Mumbai heatmap data');
+    }
+  };
+
+  // Route planning functions
+  const startRoutePlanning = () => {
+    setRoutePlanning(true);
+    setStartLocation('');
+    setEndLocation('');
+    setSuggestedRoute(null);
+  };
+
+  const cancelRoutePlanning = () => {
+    setRoutePlanning(false);
+    setStartLocation('');
+    setEndLocation('');
+    setSuggestedRoute(null);
+    setRoutePolyline(null);
+    setRouteMarkers([]);
+  };
+
+  const getLocationCoordinates = (locationName) => {
+    const mumbaiLocations = {
+      'mumbai airport': { lat: 19.0896, lng: 72.8656 },
+      'gateway of india': { lat: 18.9220, lng: 72.8347 },
+      'marine drive': { lat: 18.9440, lng: 72.8230 },
+      'iit bombay': { lat: 19.1334, lng: 72.9137 },
+      'phoenix mills': { lat: 19.0176, lng: 72.8562 },
+      'bandra station': { lat: 19.0544, lng: 72.8406 },
+      'andheri station': { lat: 19.1136, lng: 72.8697 },
+      'dadar station': { lat: 19.0176, lng: 72.8562 },
+      'kurla station': { lat: 19.0703, lng: 72.8847 },
+      'thane station': { lat: 19.1972, lng: 72.9722 },
+      'current location': location ? { lat: location.latitude, lng: location.longitude } : null
+    };
+
+    const normalizedName = locationName.toLowerCase().trim();
+    
+    // Exact match
+    if (mumbaiLocations[normalizedName]) {
+      return mumbaiLocations[normalizedName];
+    }
+    
+    // Partial match
+    for (const [key, coords] of Object.entries(mumbaiLocations)) {
+      if (key.includes(normalizedName) || normalizedName.includes(key)) {
+        return coords;
+      }
+    }
+    
+    return null;
+  };
+
+  const planRoute = async () => {
+    if (!startLocation.trim() || !endLocation.trim()) {
+      Alert.alert('Error', 'Please enter both start and end locations');
+      return;
+    }
+
+    setRouteLoading(true);
+
+    try {
+      const startCoords = getLocationCoordinates(startLocation);
+      const endCoords = getLocationCoordinates(endLocation);
+
+      if (!startCoords || !endCoords) {
+        Alert.alert(
+          'Location Not Found',
+          'Could not find coordinates for the specified locations. Try: Mumbai Airport, Gateway of India, Marine Drive, IIT Bombay, Phoenix Mills, Bandra Station'
+        );
+        setRouteLoading(false);
+        return;
+      }
+
+      console.log(`🗺️ MOBILE: Planning route from ${startLocation} to ${endLocation}`);
+
+      const response = await axios.post(`${API_BASE_URL}/here/safe-route`, {
+        startLat: startCoords.lat,
+        startLng: startCoords.lng,
+        endLat: endCoords.lat,
+        endLng: endCoords.lng
+      });
+
+      if (response.data.success) {
+        setSuggestedRoute(response.data.route);
+        setRoutePolyline(response.data.route.polyline);
+        setRouteMarkers([
+          { lat: startCoords.lat, lng: startCoords.lng, title: 'Start' },
+          { lat: endCoords.lat, lng: endCoords.lng, title: 'End' }
+        ]);
+        console.log(`✅ MOBILE: Route planned successfully`);
+      } else {
+        Alert.alert('Error', 'Failed to plan route. Please try again.');
+      }
+
+    } catch (error) {
+      console.error('❌ MOBILE: Error planning route:', error);
+      Alert.alert('Error', 'Failed to plan route. Please check your internet connection.');
+    }
+
+    setRouteLoading(false);
+  };
+
   const loadGeofences = async () => {
     if (!user || !user.id) {
       console.log('⚠️ No user logged in, cannot load geofences');
@@ -2037,7 +2241,307 @@ export default function App() {
     <ScrollView style={styles.container}>
       <SafeAreaView>
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>SafeHER Crime Heatmap</Text>
+          <Text style={styles.headerTitle}>🏙️ Crime Heatmap</Text>
+        </View>
+
+        {/* Mumbai Heatmap Controls */}
+        <View style={styles.buttonContainer}>
+          <TouchableOpacity
+            style={styles.primaryButton}
+            onPress={loadMumbaiHeatmapData}
+          >
+            <Ionicons name="map" size={20} color="#fff" />
+            <Text style={styles.primaryButtonText}>Load Mumbai Heatmap</Text>
+          </TouchableOpacity>
+        </View>
+
+        {mumbaiHeatmapData ? (
+          <View style={styles.mumbaiHeatmapContent}>
+            {/* Statistics Cards */}
+            <View style={styles.mumbaiStatsGrid}>
+              <View style={styles.statCard}>
+                <Text style={styles.statNumber}>{mumbaiHeatmapData.crimeStats.totalCrimes}</Text>
+                <Text style={styles.statLabel}>Total Crimes</Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statNumber}>{mumbaiHeatmapData.crimeStats.criticalCrimes}</Text>
+                <Text style={styles.statLabel}>Critical</Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statNumber}>{mumbaiHeatmapData.crimeStats.highCrimes}</Text>
+                <Text style={styles.statLabel}>High Severity</Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statNumber}>{mumbaiHeatmapData.crimeStats.mediumCrimes}</Text>
+                <Text style={styles.statLabel}>Medium</Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statNumber}>{mumbaiHeatmapData.crimeStats.lowCrimes}</Text>
+                <Text style={styles.statLabel}>Low Severity</Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statNumber}>{Math.round(mumbaiHeatmapData.crimeStats.avgSafetyScore)}</Text>
+                <Text style={styles.statLabel}>Avg Safety Score</Text>
+              </View>
+            </View>
+
+            {/* Interactive Map */}
+            <View style={styles.mapContainer}>
+              <Text style={styles.mapTitle}>Interactive Crime Map</Text>
+              <View style={styles.heatmapLegend}>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendColor, styles.safeColor]} />
+                  <Text style={styles.legendText}>Safe (0-1 crimes)</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendColor, styles.lowColor]} />
+                  <Text style={styles.legendText}>Low Risk (2-3 crimes)</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendColor, styles.mediumColor]} />
+                  <Text style={styles.legendText}>Medium Risk (4-6 crimes)</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendColor, styles.highColor]} />
+                  <Text style={styles.legendText}>High Risk (7-10 crimes)</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendColor, styles.criticalColor]} />
+                  <Text style={styles.legendText}>Critical (10+ crimes)</Text>
+                </View>
+              </View>
+
+              <MapView
+                style={styles.map}
+                initialRegion={{
+                  latitude: 19.0760,
+                  longitude: 72.8777,
+                  latitudeDelta: 0.1,
+                  longitudeDelta: 0.1,
+                }}
+              >
+                {mumbaiHeatmapData.heatmapData.map((point, index) => (
+                  <Circle
+                    key={`heatmap-${index}-${point.latitude}-${point.longitude}`}
+                    center={{
+                      latitude: point.latitude,
+                      longitude: point.longitude,
+                    }}
+                    radius={point.crime_density * 50}
+                    fillColor={
+                      point.crime_density <= 1 ? 'rgba(76, 175, 80, 0.6)' :
+                      point.crime_density <= 3 ? 'rgba(255, 193, 7, 0.6)' :
+                      point.crime_density <= 6 ? 'rgba(255, 152, 0, 0.6)' :
+                      point.crime_density <= 10 ? 'rgba(244, 67, 54, 0.6)' :
+                      'rgba(156, 39, 176, 0.6)'
+                    }
+                    strokeColor={
+                      point.crime_density <= 1 ? '#4CAF50' :
+                      point.crime_density <= 3 ? '#FFC107' :
+                      point.crime_density <= 6 ? '#FF9800' :
+                      point.crime_density <= 10 ? '#F44336' :
+                      '#9C27B0'
+                    }
+                    strokeWidth={2}
+                  />
+                ))}
+                {routeMarkers.map((marker, index) => (
+                  <Marker
+                    key={`route-marker-${index}`}
+                    coordinate={{ latitude: marker.lat, longitude: marker.lng }}
+                    title={marker.title}
+                    pinColor={index === 0 ? 'green' : 'red'}
+                  />
+                ))}
+              </MapView>
+            </View>
+
+            {/* Route Planning */}
+            <View style={styles.routePlanningContainer}>
+              <TouchableOpacity
+                style={styles.routeButton}
+                onPress={startRoutePlanning}
+              >
+                <Ionicons name="navigate" size={20} color="#fff" />
+                <Text style={styles.routeButtonText}>Plan Safe Route</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Route Planning Modal */}
+            {routePlanning && (
+              <View style={styles.routeModal}>
+                <View style={styles.routeModalContent}>
+                  <Text style={styles.routeModalTitle}>🛣️ Plan Safe Route</Text>
+                  <Text style={styles.routeModalSubtitle}>Get route suggestions that avoid crime-prone areas</Text>
+                  
+                  <View style={styles.routeInputContainer}>
+                    <Text style={styles.routeInputLabel}>Start Location:</Text>
+                    <TextInput
+                      style={styles.routeInput}
+                      value={startLocation}
+                      onChangeText={setStartLocation}
+                      placeholder="Enter start address or use current location"
+                      placeholderTextColor="#999"
+                    />
+                    <TouchableOpacity
+                      style={styles.currentLocationButton}
+                      onPress={() => setStartLocation('Current Location')}
+                    >
+                      <Ionicons name="location" size={16} color="#667eea" />
+                      <Text style={styles.currentLocationText}>Use Current</Text>
+                    </TouchableOpacity>
+                  </View>
+                  
+                  <View style={styles.routeInputContainer}>
+                    <Text style={styles.routeInputLabel}>End Location:</Text>
+                    <TextInput
+                      style={styles.routeInput}
+                      value={endLocation}
+                      onChangeText={setEndLocation}
+                      placeholder="e.g., Mumbai Airport, Gateway of India"
+                      placeholderTextColor="#999"
+                    />
+                    <Text style={styles.locationSuggestions}>
+                      💡 Try: Mumbai Airport, Gateway of India, Marine Drive, IIT Bombay
+                    </Text>
+                  </View>
+                  
+                  <View style={styles.routeActions}>
+                    <TouchableOpacity
+                      style={[styles.routeActionButton, styles.primaryRouteButton]}
+                      onPress={planRoute}
+                      disabled={routeLoading}
+                    >
+                      <Text style={styles.routeActionButtonText}>
+                        {routeLoading ? '🔄 Planning...' : '🗺️ Plan Route'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.routeActionButton, styles.secondaryRouteButton]}
+                      onPress={cancelRoutePlanning}
+                    >
+                      <Text style={styles.routeActionButtonText}>Cancel</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </View>
+            )}
+
+            {/* Route Suggestions */}
+            {suggestedRoute && (
+              <View style={styles.routeSuggestions}>
+                <Text style={styles.routeSuggestionsTitle}>🛣️ Route Suggestions</Text>
+                
+                <View style={styles.routeSummary}>
+                  <View style={styles.routeStat}>
+                    <Text style={styles.routeStatLabel}>Distance:</Text>
+                    <Text style={styles.routeStatValue}>{(suggestedRoute.distance / 1000).toFixed(2)} km</Text>
+                  </View>
+                  <View style={styles.routeStat}>
+                    <Text style={styles.routeStatLabel}>Duration:</Text>
+                    <Text style={styles.routeStatValue}>{Math.round(suggestedRoute.duration / 60)} min</Text>
+                  </View>
+                  <View style={styles.routeStat}>
+                    <Text style={styles.routeStatLabel}>Safety Score:</Text>
+                    <Text style={[
+                      styles.routeStatValue,
+                      suggestedRoute.safetyScore >= 70 ? styles.safeScore :
+                      suggestedRoute.safetyScore >= 50 ? styles.mediumScore : styles.highRiskScore
+                    ]}>
+                      {suggestedRoute.safetyScore}/100
+                    </Text>
+                  </View>
+                </View>
+                
+                {suggestedRoute.avoidanceSuggestions && suggestedRoute.avoidanceSuggestions.length > 0 && (
+                  <View style={styles.avoidanceSuggestions}>
+                    <Text style={styles.avoidanceTitle}>⚠️ Safety Recommendations:</Text>
+                    {suggestedRoute.avoidanceSuggestions.map((suggestion, index) => (
+                      <View key={index} style={styles.suggestion}>
+                        <Text style={styles.suggestionMessage}>{suggestion.message}</Text>
+                        <Text style={styles.suggestionRecommendation}>{suggestion.recommendation}</Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </View>
+            )}
+
+            {/* Area Statistics */}
+            <View style={styles.areaStatsContainer}>
+              <Text style={styles.areaStatsTitle}>Area-wise Statistics</Text>
+              <View style={styles.areaStatsGrid}>
+                {mumbaiHeatmapData.areaStats.slice(0, 6).map((area, index) => {
+                  const safetyClass = area.avg_safety_score >= 80 ? 'safe' : 
+                                     area.avg_safety_score >= 60 ? 'moderate' : 'risky';
+                  
+                  return (
+                    <View key={index} style={styles.areaCard}>
+                      <Text style={styles.areaName}>{area.area}</Text>
+                      <View style={styles.areaMetrics}>
+                        <Text style={styles.areaMetric}>
+                          Crimes: {area.total_crimes}
+                        </Text>
+                        <Text style={styles.areaMetric}>
+                          Safety: {Math.round(area.avg_safety_score)}
+                        </Text>
+                      </View>
+                      <View style={[styles.safetyBadge, styles[`${safetyClass}Badge`]]}>
+                        <Text style={styles.safetyBadgeText}>{safetyClass.toUpperCase()} RISK</Text>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+
+            {/* Crime Type Breakdown */}
+            <View style={styles.crimeBreakdownContainer}>
+              <Text style={styles.crimeBreakdownTitle}>Crime Type Breakdown</Text>
+              <View style={styles.crimeTypesGrid}>
+                {mumbaiHeatmapData.crimeTypes.map((crime, index) => (
+                  <View key={index} style={styles.crimeTypeCard}>
+                    <Text style={styles.crimeTypeName}>{crime.crime_type.replace('_', ' ')}</Text>
+                    <Text style={styles.crimeTypeCount}>{crime.count}</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          </View>
+        ) : (
+          <View style={styles.noDataContainer}>
+            <Text style={styles.noDataIcon}>🏙️</Text>
+            <Text style={styles.noDataTitle}>No Mumbai Heatmap Data</Text>
+            <Text style={styles.noDataText}>
+              Click "Load Mumbai Heatmap" to view comprehensive crime data for Mumbai
+            </Text>
+          </View>
+        )}
+
+        {/* Push Notification Status */}
+        <View style={styles.notificationStatus}>
+          <Text style={styles.notificationTitle}>🔔 Push Notification Settings</Text>
+          <View style={styles.notificationInfo}>
+            <View style={styles.statusIndicator}>
+              <View style={[styles.statusDot, styles.enabledDot]} />
+              <Text style={styles.statusText}>Notifications Enabled</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.testNotificationButton}
+              onPress={() => {
+                Alert.alert(
+                  'Test Notification',
+                  'This is a test notification to verify push notifications are working!',
+                  [{ text: 'OK' }]
+                );
+              }}
+            >
+              <Text style={styles.testNotificationText}>Test Notification</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.notificationDescription}>
+            Get real-time alerts when you're near high-crime areas based on our crime heatmap data.
+          </Text>
         </View>
 
         {/* Location Search */}
@@ -2307,6 +2811,96 @@ export default function App() {
     </ScrollView>
   );
 
+  const AlertsScreen = () => (
+    <ScrollView style={styles.container}>
+      <SafeAreaView>
+        <View style={styles.header}>
+          <Text style={styles.headerTitle}>🚨 Danger Zone Alerts</Text>
+        </View>
+
+        {/* Danger Zone Notifications */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Recent Danger Zone Alerts</Text>
+          {dangerZoneNotifications.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Ionicons name="shield-checkmark" size={48} color="#4CAF50" />
+              <Text style={styles.emptyStateText}>No danger zone alerts</Text>
+              <Text style={styles.emptyStateSubtext}>You're in a safe area!</Text>
+            </View>
+          ) : (
+            dangerZoneNotifications.map((notification, index) => (
+              <View key={notification.id} style={[
+                styles.alertCard,
+                notification.severity === 'critical' && styles.criticalAlert,
+                notification.severity === 'high' && styles.highAlert,
+                notification.severity === 'medium' && styles.mediumAlert
+              ]}>
+                <View style={styles.alertHeader}>
+                  <Ionicons 
+                    name={notification.severity === 'critical' ? 'warning' : 'warning-outline'} 
+                    size={24} 
+                    color={
+                      notification.severity === 'critical' ? '#FF4444' :
+                      notification.severity === 'high' ? '#FF8800' :
+                      notification.severity === 'medium' ? '#FFAA00' : '#666'
+                    } 
+                  />
+                  <Text style={[
+                    styles.alertTitle,
+                    notification.severity === 'critical' && styles.criticalText,
+                    notification.severity === 'high' && styles.highText,
+                    notification.severity === 'medium' && styles.mediumText
+                  ]}>
+                    {notification.severity.toUpperCase()} RISK
+                  </Text>
+                  <Text style={styles.alertTime}>
+                    {notification.timestamp.toLocaleTimeString()}
+                  </Text>
+                </View>
+                <Text style={styles.alertMessage}>{notification.message}</Text>
+                {notification.details && (
+                  <Text style={styles.alertDetails}>{notification.details}</Text>
+                )}
+                {notification.distance && (
+                  <Text style={styles.alertDistance}>
+                    Distance: {notification.distance}m
+                  </Text>
+                )}
+              </View>
+            ))
+          )}
+        </View>
+
+        {/* Clear Alerts Button */}
+        {dangerZoneNotifications.length > 0 && (
+          <View style={styles.section}>
+            <TouchableOpacity
+              style={styles.clearButton}
+              onPress={() => setDangerZoneNotifications([])}
+            >
+              <Ionicons name="trash-outline" size={20} color="#fff" />
+              <Text style={styles.clearButtonText}>Clear All Alerts</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Safety Tips */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Safety Tips</Text>
+          <View style={styles.tipCard}>
+            <Ionicons name="bulb-outline" size={24} color="#667eea" />
+            <Text style={styles.tipText}>
+              • Stay alert in high-risk areas{'\n'}
+              • Avoid isolated routes at night{'\n'}
+              • Share your location with trusted contacts{'\n'}
+              • Trust your instincts and change routes if needed
+            </Text>
+          </View>
+        </View>
+      </SafeAreaView>
+    </ScrollView>
+  );
+
   const TabBar = () => (
     <View style={styles.tabBar}>
       <TouchableOpacity 
@@ -2340,6 +2934,14 @@ export default function App() {
         <Ionicons name="map-outline" size={24} color={activeTab === 'heatmap' ? '#667eea' : '#666'} />
         <Text style={[styles.tabText, activeTab === 'heatmap' && styles.activeTabText]}>Heatmap</Text>
       </TouchableOpacity>
+      
+      <TouchableOpacity
+        style={[styles.tab, activeTab === 'alerts' && styles.activeTab]}
+        onPress={() => setActiveTab('alerts')}
+      >
+        <Ionicons name="warning-outline" size={24} color={activeTab === 'alerts' ? '#667eea' : '#666'} />
+        <Text style={[styles.tabText, activeTab === 'alerts' && styles.activeTabText]}>Alerts</Text>
+      </TouchableOpacity>
     </View>
   );
 
@@ -2355,6 +2957,7 @@ export default function App() {
       {activeTab === 'geofencing' && <GeofencingScreen />}
       {activeTab === 'crime' && <CrimeReportingScreen />}
       {activeTab === 'heatmap' && <HeatmapScreen />}
+      {activeTab === 'alerts' && <AlertsScreen />}
       <TabBar />
       
       {/* Geofence Creation Modal */}
@@ -2831,6 +3434,404 @@ const styles = StyleSheet.create({
     color: '#667eea',
     fontWeight: '600',
   },
+  // Mumbai Heatmap Styles
+  mumbaiHeatmapContent: {
+    padding: 20,
+  },
+  mumbaiStatsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    marginBottom: 20,
+  },
+  statCard: {
+    backgroundColor: '#fff',
+    padding: 15,
+    borderRadius: 10,
+    width: '48%',
+    marginBottom: 10,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  mapContainer: {
+    backgroundColor: '#fff',
+    borderRadius: 10,
+    padding: 15,
+    marginBottom: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  mapTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 15,
+  },
+  map: {
+    height: 300,
+    borderRadius: 8,
+  },
+  heatmapLegend: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginBottom: 15,
+  },
+  safeColor: {
+    backgroundColor: '#4CAF50',
+  },
+  lowColor: {
+    backgroundColor: '#FFC107',
+  },
+  mediumColor: {
+    backgroundColor: '#FF9800',
+  },
+  highColor: {
+    backgroundColor: '#F44336',
+  },
+  criticalColor: {
+    backgroundColor: '#9C27B0',
+  },
+  routePlanningContainer: {
+    marginBottom: 20,
+  },
+  routeButton: {
+    backgroundColor: '#28a745',
+    padding: 15,
+    borderRadius: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  routeButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
+    marginLeft: 8,
+  },
+  routeModal: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 1000,
+  },
+  routeModalContent: {
+    backgroundColor: '#fff',
+    margin: 20,
+    padding: 20,
+    borderRadius: 15,
+    width: '90%',
+    maxHeight: '80%',
+  },
+  routeModalTitle: {
+    fontSize: 20,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 8,
+  },
+  routeModalSubtitle: {
+    fontSize: 14,
+    color: '#666',
+    marginBottom: 20,
+  },
+  routeInputContainer: {
+    marginBottom: 15,
+  },
+  routeInputLabel: {
+    fontSize: 16,
+    fontWeight: '500',
+    color: '#333',
+    marginBottom: 8,
+  },
+  routeInput: {
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 8,
+    padding: 12,
+    fontSize: 16,
+    backgroundColor: '#fff',
+  },
+  currentLocationButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  currentLocationText: {
+    color: '#667eea',
+    fontSize: 14,
+    marginLeft: 4,
+  },
+  locationSuggestions: {
+    fontSize: 12,
+    color: '#666',
+    marginTop: 4,
+    fontStyle: 'italic',
+  },
+  routeActions: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 20,
+  },
+  routeActionButton: {
+    flex: 1,
+    padding: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginHorizontal: 5,
+  },
+  primaryRouteButton: {
+    backgroundColor: '#667eea',
+  },
+  secondaryRouteButton: {
+    backgroundColor: '#6c757d',
+  },
+  routeActionButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  routeSuggestions: {
+    backgroundColor: '#fff',
+    borderRadius: 10,
+    padding: 15,
+    marginBottom: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  routeSuggestionsTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 15,
+  },
+  routeSummary: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 15,
+  },
+  routeStat: {
+    alignItems: 'center',
+  },
+  routeStatLabel: {
+    fontSize: 12,
+    color: '#666',
+    marginBottom: 4,
+  },
+  routeStatValue: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#333',
+  },
+  safeScore: {
+    color: '#28a745',
+  },
+  mediumScore: {
+    color: '#ffc107',
+  },
+  highRiskScore: {
+    color: '#dc3545',
+  },
+  avoidanceSuggestions: {
+    marginTop: 15,
+  },
+  avoidanceTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 10,
+  },
+  suggestion: {
+    backgroundColor: '#f8f9fa',
+    padding: 10,
+    borderRadius: 8,
+    marginBottom: 8,
+  },
+  suggestionMessage: {
+    fontSize: 14,
+    color: '#333',
+    marginBottom: 4,
+  },
+  suggestionRecommendation: {
+    fontSize: 12,
+    color: '#666',
+    fontStyle: 'italic',
+  },
+  areaStatsContainer: {
+    backgroundColor: '#fff',
+    borderRadius: 10,
+    padding: 15,
+    marginBottom: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  areaStatsTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 15,
+  },
+  areaStatsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+  },
+  areaCard: {
+    backgroundColor: '#f8f9fa',
+    padding: 12,
+    borderRadius: 8,
+    width: '48%',
+    marginBottom: 10,
+  },
+  areaName: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 8,
+  },
+  areaMetrics: {
+    marginBottom: 8,
+  },
+  areaMetric: {
+    fontSize: 12,
+    color: '#666',
+    marginBottom: 2,
+  },
+  safetyBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 12,
+    alignSelf: 'flex-start',
+  },
+  safeBadge: {
+    backgroundColor: '#d4edda',
+  },
+  moderateBadge: {
+    backgroundColor: '#fff3cd',
+  },
+  riskyBadge: {
+    backgroundColor: '#f8d7da',
+  },
+  safetyBadgeText: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#333',
+  },
+  crimeBreakdownContainer: {
+    backgroundColor: '#fff',
+    borderRadius: 10,
+    padding: 15,
+    marginBottom: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  crimeBreakdownTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 15,
+  },
+  crimeTypesGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+  },
+  crimeTypeCard: {
+    backgroundColor: '#f8f9fa',
+    padding: 10,
+    borderRadius: 8,
+    width: '48%',
+    marginBottom: 8,
+    alignItems: 'center',
+  },
+  crimeTypeName: {
+    fontSize: 12,
+    color: '#333',
+    textAlign: 'center',
+    marginBottom: 4,
+  },
+  crimeTypeCount: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#667eea',
+  },
+  notificationStatus: {
+    backgroundColor: '#fff',
+    borderRadius: 10,
+    padding: 15,
+    marginBottom: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  notificationTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 15,
+  },
+  notificationInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  statusIndicator: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  statusDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    marginRight: 8,
+  },
+  enabledDot: {
+    backgroundColor: '#28a745',
+  },
+  statusText: {
+    fontSize: 14,
+    color: '#333',
+    fontWeight: '500',
+  },
+  testNotificationButton: {
+    backgroundColor: '#667eea',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  testNotificationText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  notificationDescription: {
+    fontSize: 14,
+    color: '#666',
+    lineHeight: 20,
+  },
+
   // Heatmap Styles
   locationContext: {
     backgroundColor: '#e3f2fd',
@@ -4023,5 +5024,106 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     marginLeft: 4,
+  },
+  
+  // Alert Screen Styles
+  alertCard: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 12,
+    borderLeftWidth: 4,
+    borderLeftColor: '#ddd',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  criticalAlert: {
+    borderLeftColor: '#FF4444',
+    backgroundColor: '#FFF5F5',
+  },
+  highAlert: {
+    borderLeftColor: '#FF8800',
+    backgroundColor: '#FFF8F0',
+  },
+  mediumAlert: {
+    borderLeftColor: '#FFAA00',
+    backgroundColor: '#FFFBF0',
+  },
+  alertHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  alertTitle: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    marginLeft: 8,
+    flex: 1,
+  },
+  criticalText: {
+    color: '#FF4444',
+  },
+  highText: {
+    color: '#FF8800',
+  },
+  mediumText: {
+    color: '#FFAA00',
+  },
+  alertTime: {
+    fontSize: 12,
+    color: '#666',
+  },
+  alertMessage: {
+    fontSize: 16,
+    color: '#333',
+    marginBottom: 4,
+  },
+  alertDetails: {
+    fontSize: 14,
+    color: '#666',
+    marginBottom: 4,
+  },
+  alertDistance: {
+    fontSize: 12,
+    color: '#888',
+    fontStyle: 'italic',
+  },
+  clearButton: {
+    backgroundColor: '#e74c3c',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    borderRadius: 8,
+    marginTop: 10,
+  },
+  clearButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
+    marginLeft: 8,
+  },
+  tipCard: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  tipText: {
+    fontSize: 14,
+    color: '#333',
+    marginLeft: 12,
+    flex: 1,
+    lineHeight: 20,
   },
 });

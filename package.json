@@ -11,7 +11,10 @@
     "admin": "cd admin-dashboard && npm start",
     "install-all": "npm install && cd client && npm install && cd ../mobile && npm install && cd ../admin-dashboard && npm install",
     "build": "cd client && npm run build",
-    "build-admin": "cd admin-dashboard && npm run build"
+    "build-admin": "cd admin-dashboard && npm run build",
+    "scrape-crime": "node scripts/simple-mumbai-data.js",
+    "generate-heatmap": "node scripts/heatmap-generator.js",
+    "crime-pipeline": "npm run scrape-crime && npm run generate-heatmap"
   },
   "keywords": [
     "women-safety",

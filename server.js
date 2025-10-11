@@ -342,6 +342,145 @@ function calculateDistance(lat1, lon1, lat2, lon2) {
   return R * c; // Distance in meters
 }
 
+// ==================== DANGER ZONE NOTIFICATIONS ====================
+
+// Check for high-crime areas from heatmap data
+async function checkHeatmapDangerZones(latitude, longitude) {
+  try {
+    console.log(`🚨 DANGER ZONE: Checking heatmap data for high-crime areas near ${latitude.toFixed(6)}, ${longitude.toFixed(6)}`);
+    
+    // Get heatmap data from mumbai_heatmap_data table
+    const heatmapData = await db.all(`
+      SELECT * FROM mumbai_heatmap_data 
+      WHERE safety_score < 50
+      ORDER BY crime_density DESC
+    `);
+    
+    const dangerZones = [];
+    const searchRadius = 1000; // 1km radius for danger zone detection
+    
+    for (const point of heatmapData) {
+      const distance = calculateDistance(latitude, longitude, point.latitude, point.longitude);
+      
+      if (distance <= searchRadius) {
+        const severity = point.safety_score < 20 ? 'critical' : 
+                        point.safety_score < 35 ? 'high' : 'medium';
+        
+        dangerZones.push({
+          id: `heatmap_${point.id}`,
+          name: `High Crime Area - ${point.area}`,
+          type: 'crime_hotspot',
+          severity: severity,
+          latitude: point.latitude,
+          longitude: point.longitude,
+          radius: 500, // 500m radius for notification
+          description: `${point.dominant_crime_type} incidents reported. Safety Score: ${point.safety_score}/100`,
+          crimeDensity: point.crime_density,
+          safetyScore: point.safety_score,
+          dominantCrimeType: point.dominant_crime_type,
+          source: 'heatmap'
+        });
+      }
+    }
+    
+    console.log(`🚨 DANGER ZONE: Found ${dangerZones.length} high-crime areas nearby`);
+    return dangerZones;
+    
+  } catch (error) {
+    console.error('❌ DANGER ZONE: Error checking heatmap danger zones:', error);
+    return [];
+  }
+}
+
+// Send danger zone notifications
+async function sendDangerZoneNotifications(userId, dangerZones, latitude, longitude) {
+  try {
+    console.log(`🚨 DANGER ZONE: Sending notifications for ${dangerZones.length} danger zones`);
+    
+    // Get user info
+    const user = await db.getUserById(userId);
+    const userName = user ? user.name : 'Unknown User';
+    
+    // Get user's emergency contacts
+    const emergencyContacts = await db.getEmergencyContacts(userId);
+    
+    // Create notification messages
+    const notifications = [];
+    
+    for (const zone of dangerZones) {
+      const distance = calculateDistance(latitude, longitude, zone.latitude, zone.longitude);
+      
+      // Create notification message
+      const notification = {
+        userId: userId,
+        userName: userName,
+        type: 'danger_zone_alert',
+        title: `⚠️ Danger Zone Alert`,
+        message: `You are near a ${zone.severity} risk area: ${zone.name}`,
+        details: {
+          zoneId: zone.id,
+          zoneName: zone.name,
+          zoneType: zone.type,
+          severity: zone.severity,
+          distance: Math.round(distance),
+          description: zone.description,
+          latitude: zone.latitude,
+          longitude: zone.longitude,
+          userLatitude: latitude,
+          userLongitude: longitude,
+          timestamp: new Date().toISOString()
+        },
+        timestamp: new Date().toISOString()
+      };
+      
+      notifications.push(notification);
+      
+      // Log the danger zone alert
+      console.log(`🚨 DANGER ZONE ALERT:`);
+      console.log(`   👤 User: ${userName} (${userId})`);
+      console.log(`   📍 Location: ${latitude.toFixed(6)}, ${longitude.toFixed(6)}`);
+      console.log(`   ⚠️ Zone: ${zone.name} (${zone.severity} risk)`);
+      console.log(`   📏 Distance: ${Math.round(distance)}m`);
+      console.log(`   📊 Safety Score: ${zone.safetyScore || 'N/A'}/100`);
+      console.log(`   🕐 Time: ${new Date().toISOString()}`);
+    }
+    
+    // Send notifications via Socket.IO
+    if (notifications.length > 0) {
+      io.to(userId).emit('danger_zone_alert', {
+        success: true,
+        notifications: notifications,
+        totalZones: dangerZones.length
+      });
+      
+      console.log(`📱 DANGER ZONE: Sent ${notifications.length} notifications via Socket.IO`);
+    }
+    
+    // Send SMS to emergency contacts for critical zones
+    const criticalZones = dangerZones.filter(zone => zone.severity === 'critical');
+    if (criticalZones.length > 0 && emergencyContacts.length > 0) {
+      for (const contact of emergencyContacts) {
+        const smsMessage = `🚨 URGENT: ${userName} is near a critical danger zone: ${criticalZones[0].name}. Location: ${latitude.toFixed(6)}, ${longitude.toFixed(6)}. Time: ${new Date().toLocaleString()}`;
+        
+        try {
+          await sendSMS(contact.phone, smsMessage);
+          console.log(`📱 DANGER ZONE: Sent critical alert SMS to ${contact.name} (${contact.phone})`);
+        } catch (smsError) {
+          console.error(`❌ DANGER ZONE: Failed to send SMS to ${contact.phone}:`, smsError);
+        }
+      }
+    }
+    
+    return notifications;
+    
+  } catch (error) {
+    console.error('❌ DANGER ZONE: Error sending notifications:', error);
+    return [];
+  }
+}
+
+// ==================== HERE API UTILITY FUNCTIONS ====================
+
 // Comprehensive HERE API Utility Functions
 // HERE API Helper with error handling and logging
 const hereAPI = {
@@ -456,12 +595,41 @@ const hereAPI = {
         // Calculate safety score based on crime data
         const safetyScore = await this.calculateRouteSafetyScore(route, crimeData);
         
+        // Log the actual route structure for debugging
+        console.log('🔍 HERE API Route structure:', JSON.stringify(route, null, 2));
+        
+        // Handle different possible route structures
+        let distance, duration, polyline, instructions;
+        
+        if (route.sections && route.sections[0]) {
+          // New HERE API structure
+          distance = route.sections[0].summary?.length || route.sections[0].summary?.distance || 0;
+          duration = route.sections[0].summary?.duration || 0;
+          polyline = route.sections[0].polyline;
+          instructions = route.sections[0].actions || [];
+        } else if (route.summary) {
+          // Alternative structure
+          distance = route.summary.length || route.summary.distance || 0;
+          duration = route.summary.duration || 0;
+          polyline = route.polyline;
+          instructions = route.actions || [];
+        } else {
+          // Fallback - create a simple route
+          console.log('⚠️ Unexpected route structure, creating fallback route');
+          distance = calculateDistance(startLat, startLng, endLat, endLng);
+          duration = Math.round(distance / 10); // Assume 10 m/s average speed
+          polyline = null; // No polyline available
+          instructions = [];
+        }
+        
+        console.log(`📍 Route data: Distance=${distance}m, Duration=${duration}s, Polyline=${!!polyline}`);
+        
         return {
-          distance: route.summary.distance,
-          duration: route.summary.duration,
-          polyline: route.sections[0].polyline,
+          distance: distance,
+          duration: duration,
+          polyline: polyline,
           safetyScore: safetyScore,
-          instructions: route.sections[0].actions || [],
+          instructions: instructions,
           transportMode: transportMode,
           crimeAvoidance: safetyScore < 70 ? 'Route passes through crime-prone areas' : 'Safe route recommended'
         };
@@ -477,13 +645,26 @@ const hereAPI = {
   async calculateRouteSafetyScore(route, crimeData) {
     try {
       let safetyScore = 100; // Start with perfect score
-      const routePoints = this.decodePolyline(route.sections[0].polyline);
       
+      // Get polyline from route (handle different structures)
+      let polyline = null;
+      if (route.sections && route.sections[0] && route.sections[0].polyline) {
+        polyline = route.sections[0].polyline;
+      } else if (route.polyline) {
+        polyline = route.polyline;
+      }
+      
+      if (!polyline) {
+        console.log('⚠️ No polyline available for route safety calculation, using default score');
+        return 85; // Default safe score if no polyline
+      }
+      
+      const routePoints = this.decodePolyline(polyline);
       console.log(`🔍 Analyzing ${routePoints.length} route points for crime data`);
       
       for (const point of routePoints) {
         const nearbyCrimes = crimeData.filter(crime => {
-          const distance = this.calculateDistance(
+          const distance = calculateDistance(
             point.lat, point.lng,
             crime.latitude, crime.longitude
           );
@@ -492,7 +673,7 @@ const hereAPI = {
         
         // Reduce score based on crime severity and proximity
         nearbyCrimes.forEach(crime => {
-          const distance = this.calculateDistance(
+          const distance = calculateDistance(
             point.lat, point.lng,
             crime.latitude, crime.longitude
           );
@@ -953,6 +1134,15 @@ app.post('/api/location/update', async (req, res) => {
       return distance <= zone.radius;
     });
 
+    // Check for high-crime areas from heatmap data
+    const heatmapDangerZones = await checkHeatmapDangerZones(latitude, longitude);
+    const allNearbyDangerZones = [...nearbyDangerZones, ...heatmapDangerZones];
+
+    // Send danger zone notifications
+    if (allNearbyDangerZones.length > 0) {
+      await sendDangerZoneNotifications(userId, allNearbyDangerZones, latitude, longitude);
+    }
+
     // Get user geofences from database and check for violations
     console.log(`\n🔍 GEOFENCE MONITORING - Location Update`);
     console.log(`👤 User: ${userId}`);
@@ -1070,6 +1260,19 @@ app.post('/api/location/update', async (req, res) => {
       message: 'Location updated successfully',
       location,
       nearbyDangerZones,
+      dangerZoneAlerts: allNearbyDangerZones.map(zone => ({
+        zoneId: zone.id,
+        zoneName: zone.name,
+        zoneType: zone.type,
+        severity: zone.severity,
+        distance: Math.round(calculateDistance(latitude, longitude, zone.latitude, zone.longitude)),
+        description: zone.description,
+        latitude: zone.latitude,
+        longitude: zone.longitude,
+        safetyScore: zone.safetyScore,
+        dominantCrimeType: zone.dominantCrimeType,
+        source: zone.source || 'database'
+      })),
       geofenceAlerts
     });
   } catch (error) {
@@ -1267,6 +1470,7 @@ app.post('/api/crime/report', async (req, res) => {
 });
 
 // Get crime heatmap data
+// Get crime heatmap data (general)
 app.get('/api/crime/heatmap', async (req, res) => {
   const { latitude, longitude, radius = 5000 } = req.query;
 
@@ -1310,6 +1514,98 @@ app.get('/api/crime/heatmap', async (req, res) => {
 }catch (error) {
     console.error('❌ Get crime heatmap error:', error);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Get Mumbai heatmap data (grid-based)
+app.get('/api/crime/mumbai-heatmap', async (req, res) => {
+  try {
+    console.log('🗺️ API: Fetching Mumbai heatmap data');
+    
+    // Get heatmap data from mumbai_heatmap_data table
+    const heatmapData = await db.all(`
+      SELECT * FROM mumbai_heatmap_data 
+      ORDER BY crime_density DESC
+    `);
+    
+    // Get crime statistics
+    const crimeStats = await db.get(`
+      SELECT 
+        COUNT(*) as total_crimes,
+        SUM(CASE WHEN crime_type IN ('murder', 'rape') THEN 1 ELSE 0 END) as critical_crimes,
+        SUM(CASE WHEN crime_type IN ('assault', 'robbery') THEN 1 ELSE 0 END) as high_crimes,
+        SUM(CASE WHEN crime_type IN ('theft', 'harassment', 'stalking', 'chain_snatching') THEN 1 ELSE 0 END) as medium_crimes,
+        SUM(CASE WHEN crime_type IN ('eve_teasing', 'pickpocketing', 'fraud', 'vandalism') THEN 1 ELSE 0 END) as low_crimes
+      FROM crime_reports 
+      WHERE timestamp >= datetime('now', '-10 days')
+      AND latitude BETWEEN 18.9 AND 19.32 AND longitude BETWEEN 72.8 AND 72.95
+    `);
+    
+    // Get crime type breakdown
+    const crimeTypes = await db.all(`
+      SELECT crime_type, COUNT(*) as count
+      FROM crime_reports 
+      WHERE timestamp >= datetime('now', '-10 days')
+      AND latitude BETWEEN 18.9 AND 19.32 AND longitude BETWEEN 72.8 AND 72.95
+      GROUP BY crime_type
+      ORDER BY count DESC
+    `);
+    
+    // Get area statistics from heatmap data (which has area and crime_density)
+    const areaStats = await db.all(`
+      SELECT 
+        area,
+        SUM(crime_density) as total_crimes,
+        AVG(safety_score) as avg_safety_score,
+        SUM(CASE WHEN dominant_crime_type IN ('murder', 'rape') THEN crime_density ELSE 0 END) as critical_crimes,
+        SUM(CASE WHEN dominant_crime_type IN ('assault', 'robbery') THEN crime_density ELSE 0 END) as high_crimes
+      FROM mumbai_heatmap_data 
+      GROUP BY area
+      ORDER BY total_crimes DESC
+      LIMIT 15
+    `);
+    
+    // Calculate average safety score
+    const safetyStats = await db.get(`
+      SELECT AVG(safety_score) as avg_safety_score
+      FROM mumbai_heatmap_data
+    `);
+    
+    console.log(`✅ API: Returning ${heatmapData.length} heatmap points, ${crimeStats.total_crimes} total crimes`);
+    
+    res.json({
+      success: true,
+      heatmapData: heatmapData,
+      crimeStats: {
+        totalCrimes: crimeStats.total_crimes,
+        criticalCrimes: crimeStats.critical_crimes,
+        highCrimes: crimeStats.high_crimes,
+        mediumCrimes: crimeStats.medium_crimes,
+        lowCrimes: crimeStats.low_crimes,
+        avgSafetyScore: safetyStats.avg_safety_score || 75
+      },
+      crimeTypes: crimeTypes,
+      areaStats: areaStats,
+      bounds: {
+        north: 19.32,
+        south: 18.9,
+        east: 72.95,
+        west: 72.8
+      },
+      metadata: {
+        generatedAt: new Date().toISOString(),
+        dataSource: 'SafeHER Mumbai Database',
+        location: 'Mumbai, India',
+        timeRange: 'Past 10 days'
+      }
+    });
+    
+  } catch (error) {
+    console.error('❌ Mumbai heatmap API error:', error);
+    res.status(500).json({ 
+      success: false,
+      error: 'Failed to fetch Mumbai heatmap data' 
+    });
   }
 });
 
@@ -2045,7 +2341,7 @@ const governmentAPI = {
       
       // Filter alerts within radius
       const nearbyAlerts = mockAlerts.filter(alert => {
-        const distance = this.calculateDistance(lat, lng, alert.location.lat, alert.location.lng);
+        const distance = calculateDistance(lat, lng, alert.location.lat, alert.location.lng);
         return distance <= radius;
       });
       
@@ -2523,6 +2819,15 @@ app.post('/api/location/update-enhanced', async (req, res) => {
       return distance <= zone.radius;
     });
 
+    // Check for high-crime areas from heatmap data
+    const heatmapDangerZones = await checkHeatmapDangerZones(latitude, longitude);
+    const allNearbyDangerZones = [...nearbyDangerZones, ...heatmapDangerZones];
+
+    // Send danger zone notifications
+    if (allNearbyDangerZones.length > 0) {
+      await sendDangerZoneNotifications(userId, allNearbyDangerZones, latitude, longitude);
+    }
+
     // Get user geofences and check for violations (existing logic)
     const userGeofences = await db.getGeofences(userId);
     const geofenceAlerts = [];
@@ -2606,6 +2911,19 @@ app.post('/api/location/update-enhanced', async (req, res) => {
       message: 'Enhanced location updated successfully',
       location,
       nearbyDangerZones,
+      dangerZoneAlerts: allNearbyDangerZones.map(zone => ({
+        zoneId: zone.id,
+        zoneName: zone.name,
+        zoneType: zone.type,
+        severity: zone.severity,
+        distance: Math.round(calculateDistance(latitude, longitude, zone.latitude, zone.longitude)),
+        description: zone.description,
+        latitude: zone.latitude,
+        longitude: zone.longitude,
+        safetyScore: zone.safetyScore,
+        dominantCrimeType: zone.dominantCrimeType,
+        source: zone.source || 'database'
+      })),
       geofenceAlerts,
       hereAddress,
       nearbyPlaces,
@@ -2692,9 +3010,10 @@ async function startServer() {
   try {
     await initializeDatabase();
     
-    server.listen(PORT, () => {
+    server.listen(PORT, '0.0.0.0', () => {
       console.log(`🚀 Women Safety App server running on port ${PORT}`);
       console.log(`📱 API endpoints available at http://localhost:${PORT}/api`);
+      console.log(`📱 API endpoints available at http://192.168.1.9:${PORT}/api`);
       console.log(`🌐 Web app available at http://localhost:${PORT}`);
       console.log(`🗄️ SQLite database: women_safety.db`);
     });
