@@ -118,6 +118,7 @@ function App() {
   const [routePolyline, setRoutePolyline] = useState(null);
   const [routeMarkers, setRouteMarkers] = useState([]);
   const [dangerZoneAlerts, setDangerZoneAlerts] = useState([]);
+  const [bannerNotification, setBannerNotification] = useState(null);
   
   // Live Location Sharing States
   const [isLiveSharing, setIsLiveSharing] = useState(false);
@@ -773,6 +774,26 @@ function App() {
     }
   };
 
+  // Show banner notification
+  const showBannerNotification = (notification) => {
+    const bannerAlert = {
+      id: Date.now(),
+      type: notification.details?.severity || 'medium',
+      title: notification.title,
+      message: notification.message,
+      zoneName: notification.details?.zoneName,
+      distance: notification.details?.distance,
+      timestamp: new Date()
+    };
+    
+    setBannerNotification(bannerAlert);
+    
+    // Auto-hide banner after 10 seconds
+    setTimeout(() => {
+      setBannerNotification(null);
+    }, 10000);
+  };
+
   // Handle danger zone alerts
   const handleDangerZoneAlert = (data) => {
     if (data.success && data.notifications) {
@@ -780,6 +801,11 @@ function App() {
       
       // Add notifications to state
       setDangerZoneAlerts(prev => [...data.notifications, ...prev.slice(0, 9)]);
+      
+      // Show banner notification for the first alert
+      if (data.notifications.length > 0) {
+        showBannerNotification(data.notifications[0]);
+      }
       
       // Show browser notification for each alert
       data.notifications.forEach(notification => {
@@ -1928,7 +1954,6 @@ function App() {
                              displayRouteOnMap();
                            }}
                            disabled={!routePolyline || !routeMarkers}
-                           title={`Polyline: ${!!routePolyline}, Markers: ${!!routeMarkers}, Map: ${!!window.mumbaiCrimeMap}`}
                          >
                            🗺️ Show on Map
           </button>
@@ -1960,12 +1985,6 @@ function App() {
                   <span className="stat-label">Distance:</span>
                   <span className="stat-value">{(suggestedRoute.distance / 1000).toFixed(2)} km</span>
                 </div>
-                <div className="route-stat">
-                  <span className="stat-label">Debug:</span>
-                  <span className="stat-value" style={{fontSize: '10px'}}>
-                    P:{!!routePolyline} M:{!!routeMarkers} Map:{!!window.mumbaiCrimeMap}
-                </span>
-            </div>
                 <div className="route-stat">
                   <span className="stat-label">Duration:</span>
                   <span className="stat-value">{Math.round(suggestedRoute.duration / 60)} min</span>
@@ -2155,6 +2174,278 @@ function App() {
             >
               Test Push Notification
             </button>
+            
+            <button 
+              className="btn btn-warning"
+              onClick={() => {
+                // Simulate being in a high-crime area (Dharavi Slums)
+                const testLocation = {
+                  latitude: 19.03,
+                  longitude: 72.85,
+                  area: 'Dharavi Slums'
+                };
+                
+                console.log('🧪 Testing danger zone notification for:', testLocation);
+                
+                // Simulate a danger zone alert
+                const mockAlert = {
+                  id: Date.now(),
+                  zoneId: 'test-zone-1',
+                  zoneName: 'Dharavi Slums',
+                  zoneType: 'high_crime_area',
+                  severity: 'critical',
+                  distance: 50,
+                  description: 'High crime area detected - multiple incidents reported',
+                  latitude: 19.03,
+                  longitude: 72.85,
+                  safetyScore: 0,
+                  dominantCrimeType: 'Theft',
+                  source: 'test',
+                  timestamp: new Date()
+                };
+                
+                // Add to alerts state
+                setDangerZoneAlerts(prev => [mockAlert, ...prev.slice(0, 9)]);
+                
+                // Show browser notification
+                if (Notification.permission === 'granted') {
+                  new Notification('🚨 CRITICAL DANGER ZONE', {
+                    body: `You are near a critical risk area: ${mockAlert.zoneName}. Stay alert and consider alternative routes.`,
+                    icon: '/favicon.ico',
+                    tag: 'danger-zone-test'
+                  });
+                }
+                
+                alert(`🧪 Test Alert: Simulated entering ${mockAlert.zoneName} (Critical Risk Area)\n\nThis would normally trigger when you're within 200m of a high-crime zone.`);
+              }}
+            >
+              🧪 Test Critical Alert
+            </button>
+            
+            <button 
+              className="btn btn-info"
+              onClick={() => {
+                // Simulate being in a medium-risk area (Parel)
+                const testLocation = {
+                  latitude: 19.01,
+                  longitude: 72.84,
+                  area: 'Parel'
+                };
+                
+                console.log('🧪 Testing medium risk notification for:', testLocation);
+                
+                // Simulate a medium risk alert
+                const mockAlert = {
+                  id: Date.now(),
+                  zoneId: 'test-zone-2',
+                  zoneName: 'Parel',
+                  zoneType: 'medium_crime_area',
+                  severity: 'medium',
+                  distance: 150,
+                  description: 'Medium risk area - exercise caution',
+                  latitude: 19.01,
+                  longitude: 72.84,
+                  safetyScore: 25,
+                  dominantCrimeType: 'Robbery',
+                  source: 'test',
+                  timestamp: new Date()
+                };
+                
+                // Add to alerts state
+                setDangerZoneAlerts(prev => [mockAlert, ...prev.slice(0, 9)]);
+                
+                // Show browser notification
+                if (Notification.permission === 'granted') {
+                  new Notification('⚠️ MEDIUM RISK AREA', {
+                    body: `Medium risk area detected: ${mockAlert.zoneName}. Stay aware of your surroundings.`,
+                    icon: '/favicon.ico',
+                    tag: 'medium-risk-test'
+                  });
+                }
+                
+                alert(`🧪 Test Alert: Simulated entering ${mockAlert.zoneName} (Medium Risk Area)\n\nThis would normally trigger when you're within 200m of a medium-risk zone.`);
+              }}
+            >
+              🧪 Test Medium Alert
+            </button>
+            
+            <button 
+              className="btn btn-danger"
+              onClick={async () => {
+                // Simulate current location being in Dharavi Slums (Critical Risk)
+                const dangerZoneLocation = {
+                  latitude: 19.03,
+                  longitude: 72.85,
+                  area: 'Dharavi Slums'
+                };
+                
+                console.log('🚨 Simulating current location in danger zone:', dangerZoneLocation);
+                
+                try {
+                  // Update current location to danger zone
+                  setCurrentLocation(dangerZoneLocation);
+                  
+                  // Simulate location update to server (this would normally trigger danger zone detection)
+                  const response = await fetch('/api/location/update', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                      userId: user.id,
+                      latitude: dangerZoneLocation.latitude,
+                      longitude: dangerZoneLocation.longitude,
+                      timestamp: new Date().toISOString()
+                    })
+                  });
+                  
+                  if (response.ok) {
+                    const data = await response.json();
+                    console.log('📍 Location updated to danger zone:', data);
+                    
+                    // Check if server detected danger zones
+                    if (data.dangerZoneAlerts && data.dangerZoneAlerts.length > 0) {
+                      console.log('🚨 Server detected danger zones:', data.dangerZoneAlerts);
+                      
+                      // Add server-detected alerts to state
+                      setDangerZoneAlerts(prev => [
+                        ...data.dangerZoneAlerts.map(alert => ({
+                          ...alert,
+                          id: Date.now() + Math.random(),
+                          timestamp: new Date()
+                        })),
+                        ...prev.slice(0, 5) // Keep only 10 total alerts
+                      ]);
+                      
+                      // Show browser notifications for each alert
+                      data.dangerZoneAlerts.forEach(alert => {
+                        if (Notification.permission === 'granted') {
+                          let title, body;
+                          switch (alert.severity) {
+                            case 'critical':
+                              title = '🚨 CRITICAL DANGER ZONE';
+                              body = `You are near a critical risk area: ${alert.zoneName}. Stay alert and consider alternative routes.`;
+                              break;
+                            case 'high':
+                              title = '⚠️ HIGH RISK AREA';
+                              body = `High crime area detected: ${alert.zoneName}. Exercise caution.`;
+                              break;
+                            case 'medium':
+                              title = '⚠️ MEDIUM RISK AREA';
+                              body = `Medium risk area: ${alert.zoneName}. Stay aware of your surroundings.`;
+                              break;
+                            default:
+                              title = '⚠️ DANGER ZONE ALERT';
+                              body = `You are near a danger zone: ${alert.zoneName}.`;
+                          }
+                          
+                          new Notification(title, {
+                            body: body,
+                            icon: '/favicon.ico',
+                            tag: `danger-zone-${alert.zoneId}`
+                          });
+                        }
+                      });
+                      
+                      alert(`🚨 DANGER ZONE DETECTED!\n\nYour current location (${dangerZoneLocation.area}) is in a high-crime area.\n\nServer detected ${data.dangerZoneAlerts.length} danger zone(s).\n\nCheck the alerts section below for details.`);
+                    } else {
+                      // Fallback: create a mock alert if server doesn't detect it
+                      const mockAlert = {
+                        id: Date.now(),
+                        zoneId: 'dharavi-slums',
+                        zoneName: 'Dharavi Slums',
+                        zoneType: 'high_crime_area',
+                        severity: 'critical',
+                        distance: 0,
+                        description: 'You are currently in a critical risk area - multiple incidents reported',
+                        latitude: dangerZoneLocation.latitude,
+                        longitude: dangerZoneLocation.longitude,
+                        safetyScore: 0,
+                        dominantCrimeType: 'Theft',
+                        source: 'current_location',
+                        timestamp: new Date()
+                      };
+                      
+                      setDangerZoneAlerts(prev => [mockAlert, ...prev.slice(0, 9)]);
+                      
+                      if (Notification.permission === 'granted') {
+                        new Notification('🚨 CRITICAL DANGER ZONE', {
+                          body: `You are currently in a critical risk area: ${mockAlert.zoneName}. Stay alert and consider leaving the area.`,
+                          icon: '/favicon.ico',
+                          tag: 'current-location-danger'
+                        });
+                      }
+                      
+                      alert(`🚨 CURRENT LOCATION DANGER ZONE!\n\nYour location has been set to ${dangerZoneLocation.area} (Critical Risk Area).\n\nThis simulates being in a real high-crime zone.`);
+                    }
+                  } else {
+                    console.error('Failed to update location:', response.statusText);
+                    alert('Failed to update location to danger zone. Please try again.');
+                  }
+                } catch (error) {
+                  console.error('Error updating location to danger zone:', error);
+                  alert('Error simulating danger zone location. Please check console for details.');
+                }
+              }}
+            >
+              🚨 Set Current Location to Danger Zone
+            </button>
+            
+            <button 
+              className="btn btn-success"
+              onClick={async () => {
+                // Reset current location to a safe area (Marine Drive)
+                const safeLocation = {
+                  latitude: 18.94,
+                  longitude: 72.82,
+                  area: 'Marine Drive (Safe Area)'
+                };
+                
+                console.log('✅ Resetting current location to safe area:', safeLocation);
+                
+                try {
+                  // Update current location to safe area
+                  setCurrentLocation(safeLocation);
+                  
+                  // Update location on server
+                  const response = await fetch('/api/location/update', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                      userId: user.id,
+                      latitude: safeLocation.latitude,
+                      longitude: safeLocation.longitude,
+                      timestamp: new Date().toISOString()
+                    })
+                  });
+                  
+                  if (response.ok) {
+                    const data = await response.json();
+                    console.log('📍 Location updated to safe area:', data);
+                    
+                    if (Notification.permission === 'granted') {
+                      new Notification('✅ SAFE AREA', {
+                        body: `You are now in a safe area: ${safeLocation.area}. No danger zones detected.`,
+                        icon: '/favicon.ico',
+                        tag: 'safe-area'
+                      });
+                    }
+                    
+                    alert(`✅ LOCATION RESET TO SAFE AREA!\n\nYour location has been set to ${safeLocation.area}.\n\nThis is a low-crime, safe area with no danger zones.`);
+                  } else {
+                    console.error('Failed to update location:', response.statusText);
+                    alert('Failed to reset location to safe area. Please try again.');
+                  }
+                } catch (error) {
+                  console.error('Error resetting location to safe area:', error);
+                  alert('Error resetting location. Please check console for details.');
+                }
+              }}
+            >
+              ✅ Reset to Safe Location
+            </button>
           </div>
         </div>
       )}
@@ -2246,6 +2537,31 @@ function App() {
 
   return (
     <div className="app">
+      {/* Banner Notification */}
+      {bannerNotification && (
+        <div className={`banner-notification ${bannerNotification.type}`}>
+          <div className="banner-content">
+            <div className="banner-icon">
+              {bannerNotification.type === 'critical' ? '🚨' : 
+               bannerNotification.type === 'high' ? '⚠️' : '⚠️'}
+            </div>
+            <div className="banner-text">
+              <div className="banner-title">{bannerNotification.title}</div>
+              <div className="banner-message">{bannerNotification.message}</div>
+              {bannerNotification.distance && (
+                <div className="banner-distance">Distance: {bannerNotification.distance}m</div>
+              )}
+            </div>
+            <button 
+              className="banner-close"
+              onClick={() => setBannerNotification(null)}
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+      
       <header className="app-header">
         <div className="header-left">
           <h1>🛡️ SafeHER</h1>

@@ -97,6 +97,7 @@ export default function App() {
   const [routeLoading, setRouteLoading] = useState(false);
   const [routePolyline, setRoutePolyline] = useState(null);
   const [routeMarkers, setRouteMarkers] = useState([]);
+  const [mumbaiLoading, setMumbaiLoading] = useState(false);
   
   const geofenceTypes = [
     { label: 'Safe Zone', value: 'safe' },
@@ -1413,18 +1414,66 @@ export default function App() {
     }
   };
 
+  // Test server connectivity before loading heatmap
+  const testServerConnection = async () => {
+    try {
+      console.log(`🔍 MOBILE: Testing server connection...`);
+      const response = await axios.get(`${API_BASE_URL.replace('/api', '')}/`, {
+        timeout: 5000
+      });
+      console.log(`✅ MOBILE: Server is reachable!`);
+      return true;
+    } catch (error) {
+      console.error(`❌ MOBILE: Server unreachable:`, error.message);
+      return false;
+    }
+  };
+
   const loadMumbaiHeatmapData = async () => {
     try {
+      setMumbaiLoading(true);
       console.log(`🏙️ MOBILE: Loading Mumbai heatmap data...`);
+      console.log(`🏙️ MOBILE: Connecting to: ${API_BASE_URL}/crime/mumbai-heatmap`);
       
-      const response = await axios.get(`${API_BASE_URL}/crime/mumbai-heatmap`);
+      // First test if server is reachable
+      const isServerReachable = await testServerConnection();
+      if (!isServerReachable) {
+        Alert.alert(
+          'Connection Failed',
+          `Cannot reach server at http://192.168.1.9:5000\n\nTroubleshooting:\n1. Make sure your phone is on the same Wi-Fi network as your laptop\n2. Check if server is running (look for "Women Safety App server running on port 5000")\n3. Try accessing http://192.168.1.9:5000 in your phone's browser\n4. Check your laptop's firewall settings`
+        );
+        return;
+      }
+      
+      // Increase timeout to 60 seconds for large heatmap data
+      console.log(`⏱️ MOBILE: Fetching data with 60 second timeout...`);
+      const response = await axios.get(`${API_BASE_URL}/crime/mumbai-heatmap`, {
+        timeout: 60000 // 60 seconds
+      });
       
       setMumbaiHeatmapData(response.data);
       console.log(`✅ MOBILE: Mumbai heatmap loaded: ${response.data.heatmapData?.length || 0} zones, ${response.data.crimeStats?.totalCrimes || 0} total crimes`);
+      Alert.alert('Success! 🎉', `Loaded ${response.data.heatmapData?.length || 0} heatmap zones with ${response.data.crimeStats?.totalCrimes || 0} total crimes`);
       
     } catch (error) {
       console.error('❌ MOBILE: Error loading Mumbai heatmap data:', error);
-      Alert.alert('Error', 'Failed to load Mumbai heatmap data');
+      console.error('❌ MOBILE: Error details:', JSON.stringify(error, null, 2));
+      
+      if (error.code === 'ECONNABORTED' || error.message.includes('timeout')) {
+        Alert.alert(
+          'Timeout Error ⏱️', 
+          'The server took more than 60 seconds to respond. This usually means:\n\n1. Network is too slow\n2. Server is overloaded\n3. Firewall is blocking the connection\n\nTry:\n- Using a faster Wi-Fi network\n- Restarting the backend server\n- Checking firewall settings on your laptop'
+        );
+      } else if (error.message.includes('Network Error')) {
+        Alert.alert(
+          'Network Error 🌐', 
+          `Could not connect to: http://192.168.1.9:5000\n\nPlease check:\n✓ Phone on same Wi-Fi as laptop\n✓ Server is running\n✓ IP address is correct\n✓ Firewall allows connections`
+        );
+      } else {
+        Alert.alert('Error', `Failed to load Mumbai heatmap data: ${error.message}`);
+      }
+    } finally {
+      setMumbaiLoading(false);
     }
   };
 
@@ -2247,11 +2296,14 @@ export default function App() {
         {/* Mumbai Heatmap Controls */}
         <View style={styles.buttonContainer}>
           <TouchableOpacity
-            style={styles.primaryButton}
+            style={[styles.primaryButton, mumbaiLoading && styles.disabledButton]}
             onPress={loadMumbaiHeatmapData}
+            disabled={mumbaiLoading}
           >
-            <Ionicons name="map" size={20} color="#fff" />
-            <Text style={styles.primaryButtonText}>Load Mumbai Heatmap</Text>
+            <Ionicons name={mumbaiLoading ? "sync" : "map"} size={20} color="#fff" />
+            <Text style={styles.primaryButtonText}>
+              {mumbaiLoading ? 'Loading Mumbai Data...' : 'Load Mumbai Heatmap'}
+            </Text>
           </TouchableOpacity>
         </View>
 

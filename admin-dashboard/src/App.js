@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import './AdminDashboard.css';
 
-const API_BASE_URL = 'http://localhost:5000/api';
+const API_BASE_URL = 'https://n19cwce-anonymous-8081.exp.direct';
 
 function AdminDashboard() {
   const [stats, setStats] = useState(null);
